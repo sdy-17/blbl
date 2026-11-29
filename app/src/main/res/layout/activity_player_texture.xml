@@ -838,6 +838,30 @@
 
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/tv_queue_duration"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:paddingVertical="6dp"
+            android:gravity="end|center_vertical"
+            android:shadowColor="#E6000000"
+            android:shadowRadius="3"
+            android:textColor="@android:color/white"
+            android:textSize="14sp"
+            android:visibility="gone"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toEndOf="@id/list_panel_tab_row"
+            app:layout_constraintTop_toTopOf="@id/list_panel_tab_row" />
+
+        <androidx.constraintlayout.widget.Barrier
+            android:id="@+id/list_panel_header_bottom"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            app:barrierDirection="bottom"
+            app:constraint_referenced_ids="list_panel_tab_row,tv_queue_duration" />
+
         <!-- Body: black background belongs to the card list only. -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/list_panel_body"
@@ -850,7 +874,7 @@
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/list_panel_tab_row">
+            app:layout_constraintTop_toBottomOf="@id/list_panel_header_bottom">
 
             <FrameLayout
                 android:id="@+id/list_panel_content"

@@ -326,6 +326,10 @@ internal fun PlayerActivity.startPlayback(
     val sameMedia =
         (safeBvid.isNotBlank() && safeBvid == prevBvid) ||
             (safeBvid.isBlank() && safeAid != null && safeAid == prevAid)
+    // A multi-part video's detail response already contains the metadata for its other pages.
+    val knownDetail = currentVideoDetail?.takeIf { detail ->
+        sameMedia && cidExtra != null && cidExtra != currentCid && detail.pages.any { it.cid == cidExtra }
+    }
     if (!sameMedia) {
         currentMainTitle = null
     }
@@ -407,17 +411,10 @@ internal fun PlayerActivity.startPlayback(
             val startupJobs = mutableListOf<Job>()
             try {
                 trace?.log("view:start")
-                val detailJob =
-                    async(Dispatchers.IO) {
-                        runCatching {
-                            if (safeBvid.isNotBlank()) {
-                                BiliApi.videoDetail(safeBvid)
-                            } else {
-                                BiliApi.videoDetail(safeAid ?: 0L)
-                            }
-                        }.getOrNull()
+                val detail =
+                    knownDetail ?: withContext(Dispatchers.IO) {
+                        if (safeBvid.isNotBlank()) BiliApi.videoDetail(safeBvid) else BiliApi.videoDetail(safeAid ?: 0L)
                     }
-                val detail = detailJob.await() ?: error("view detail missing")
                 currentVideoDetail = detail
                 trace?.log("view:done")
 
@@ -467,20 +464,6 @@ internal fun PlayerActivity.startPlayback(
                 AppLog.i("Player", "start bvid=$resolvedBvid cid=$cid")
                 trace?.log("cid:resolved", "cid=$cid aid=${aid ?: -1} duration=${currentViewDurationMs ?: -1}ms")
 
-                if (startFromList != PlayerVideoListKind.PARTS || partsListItems.isEmpty() || partsListIndex !in partsListItems.indices) {
-                    refreshPartsListFromDetail(detail, bvid = resolvedBvid)
-                    updateTopTitleUi(placeholder = initialTitle)
-                    if (showTitleHint && !titleHintShown) {
-                        titleHintShown = showPlaybackTitleHintIfFullscreen(initialTitle ?: currentMainTitle)
-                    }
-                }
-                if (startFromList == PlayerVideoListKind.PAGE) {
-                    updatePageListIndexForCurrentMedia(bvid = resolvedBvid, aid = currentAid, cid = cid)
-                }
-                updatePlaylistControls()
-                refreshPlayerInfoPanelContent()
-                syncPlayerInfoPanelVisibility()
-
                 requestOnlineWatchingText(bvid = resolvedBvid, cid = cid)
                 applyPerVideoPreferredQn(detail, cid = cid)
 
@@ -503,6 +486,23 @@ internal fun PlayerActivity.startPlayback(
                             ).also { trace?.log("playurl:done") }
                         }
                     }.also(startupJobs::add)
+                if (startFromList != PlayerVideoListKind.PARTS || partsListItems.isEmpty() || partsListIndex !in partsListItems.indices) {
+                    refreshPartsListFromDetail(detail, bvid = resolvedBvid)
+                    updateTopTitleUi(placeholder = initialTitle)
+                    if (showTitleHint && !titleHintShown) {
+                        titleHintShown = showPlaybackTitleHintIfFullscreen(initialTitle ?: currentMainTitle)
+                    }
+                }
+                if (startFromList == PlayerVideoListKind.PAGE) {
+                    updatePageListIndexForCurrentMedia(bvid = resolvedBvid, aid = currentAid, cid = cid)
+                }
+                updatePlaylistControls()
+                if (bottomCardPanelKind != PlayerVideoListKind.RECOMMEND) {
+                    refreshBottomCardPanelContent(requestFocus = false, preserveScrollPosition = true)
+                }
+                refreshPlayerInfoPanelContent()
+                syncPlayerInfoPanelVisibility()
+
                 val dmJob =
                     async(Dispatchers.IO) {
                         trace?.log("danmakuMeta:start")
@@ -1033,7 +1033,7 @@ private fun bangumiEpToPartsVideoCard(
         epId = ep.epId,
         title = title,
         coverUrl = ep.coverUrl.orEmpty(),
-        durationSec = 0,
+        durationSec = ep.durationSec,
         ownerName = "",
         ownerFace = null,
         ownerMid = null,

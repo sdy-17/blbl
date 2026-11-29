@@ -37,6 +37,7 @@ internal object PlayerSettingKeys {
     const val PLAYBACK_SPEED = "playback_speed"
     const val AUDIO_BALANCE = "audio_balance"
     const val PLAYBACK_MODE = "playback_mode"
+    const val HIGHLIGHTS = "highlights"
     const val SUBTITLE_MENU = "subtitle_menu"
     const val SUBTITLE_ENABLED = "subtitle_enabled"
     const val SUBTITLE_LANG = "subtitle_lang"
@@ -336,6 +337,7 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
         PlayerSettingKeys.PLAYBACK_SPEED -> showSpeedDialog()
         PlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
         PlayerSettingKeys.PLAYBACK_MODE -> showPlaybackModeDialog()
+        PlayerSettingKeys.HIGHLIGHTS -> showHighlightsDialog()
         PlayerSettingKeys.SUBTITLE_MENU -> showSubtitleSettingsMenu()
         PlayerSettingKeys.SUBTITLE_ENABLED -> {
             val exo = (player as? ExoPlayerEngine)?.exoPlayer
@@ -519,6 +521,7 @@ private fun PlayerActivity.buildRootSettingsItems(
         settingItem(PlayerSettingKeys.CODEC, "视频编码", session.preferCodec),
         settingItem(PlayerSettingKeys.PLAYBACK_SPEED, "播放速度", String.format(Locale.US, "%.2fx", session.playbackSpeed)),
         settingItem(PlayerSettingKeys.PLAYBACK_MODE, "播放模式", playbackModeSubtitle()),
+        currentHighlightPositions().size.takeIf { it > 0 }?.let { settingItem(PlayerSettingKeys.HIGHLIGHTS, "精彩时刻", "${it} 处") },
         subtitleSupported.takeIf { it }?.let { settingItem(PlayerSettingKeys.SUBTITLE_MENU, "字幕设置", ">") },
         settingItem(PlayerSettingKeys.DANMAKU_MENU, "弹幕设置", ">"),
         settingItem(PlayerSettingKeys.AUDIO_BALANCE, "音频平衡", session.audioBalanceLevel.label),
@@ -704,6 +707,34 @@ private inline fun <T> PlayerActivity.showSettingsChoiceDialog(
 
 private fun PlayerActivity.refreshSettingsPanel() {
     (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
+}
+
+private fun PlayerActivity.currentHighlightPositions(): List<Long> {
+    if (!BiliClient.prefs.playerAutoSkipSegmentsEnabled) return emptyList()
+    val duration = player?.duration?.takeIf { it > 0 } ?: currentViewDurationMs?.takeIf { it > 0 }
+    return highlightPositionsMs(autoSkipSegments, duration)
+}
+
+private fun PlayerActivity.showHighlightsDialog() {
+    val engine = player ?: return
+    val highlights = currentHighlightPositions()
+    if (highlights.isEmpty()) return
+    val token = autoSkipToken
+    showSettingsChoiceDialog(
+        title = "跳到精彩时刻",
+        options = highlights,
+        checkedIndex = highlights.indexOfFirst { it >= engine.currentPosition }.takeIf { it >= 0 } ?: highlights.lastIndex,
+        label = { formatHms(it) },
+    ) { positionMs ->
+        if (autoSkipToken != token || player !== engine || positionMs !in currentHighlightPositions()) return@showSettingsChoiceDialog
+        cancelPendingAutoResume(reason = "user_seek")
+        cancelPendingAutoSkip(reason = "user_seek", markIgnored = true)
+        cancelPendingAutoNext(reason = "user_seek", markCancelledByUser = false)
+        engine.seekTo(positionMs)
+        requestDanmakuSegmentsForPosition(positionMs, immediate = true)
+        hideSettingsPanel()
+        showSeekHint("已跳到精彩时刻 ${formatHms(positionMs)}", hold = false)
+    }
 }
 
 internal fun PlayerActivity.showResolutionDialog() {

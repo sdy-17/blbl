@@ -100,6 +100,10 @@
     <string name="player_list_tab_page">视频列表</string>
     <string name="player_list_tab_parts">合集/分P</string>
     <string name="player_list_tab_recommend">推荐</string>
+    <string name="player_queue_duration">剩余 %1$s · 队列总长 %2$s</string>
+    <string name="player_queue_duration_at_speed">%1$s× 剩余 %2$s · 队列总长 %3$s</string>
+    <string name="player_queue_at_least">至少 %1$s</string>
+    <string name="player_queue_unknown">未知</string>
     <string name="player_list_empty">暂无内容</string>
     <string name="player_btn_comments">评论</string>
     <string name="player_btn_detail">视频详情页</string>

@@ -972,6 +972,7 @@ object BiliApi {
                         bvid = ep.optString("bvid").takeIf { it.isNotBlank() },
                         title = ep.optString("title", ""),
                         longTitle = ep.optString("long_title", ""),
+                        durationSec = (ep.optLong("duration").coerceAtLeast(0L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                         coverUrl = ep.optString("cover").takeIf { it.isNotBlank() },
                         badge = badge,
                     )

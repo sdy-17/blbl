@@ -483,8 +483,12 @@ class VideoDetailHeaderAdapter(
                     } else {
                         ""
                     }
-                this.partsSelectedKey = partsSelectedKey
-                partsAdapter.submit(partsCards)
+                if (this.partsSelectedKey != partsSelectedKey) {
+                    this.partsSelectedKey = partsSelectedKey
+                    partsAdapter.submit(partsCards)
+                } else {
+                    partsAdapter.submitIfChanged(partsCards)
+                }
                 when {
                     partsScrollToStart -> {
                         lastPartsAutoScrollKey = null
@@ -496,7 +500,7 @@ class VideoDetailHeaderAdapter(
             } else {
                 binding.tvPartsOrder.text = ""
                 this.partsSelectedKey = null
-                partsAdapter.submit(emptyList())
+                partsAdapter.submitIfChanged(emptyList())
                 lastPartsAutoScrollKey = null
             }
 
@@ -519,8 +523,12 @@ class VideoDetailHeaderAdapter(
                     } else {
                         ""
                     }
-                this.seasonSelectedKey = seasonSelectedKey
-                seasonAdapter.submit(seasonCards)
+                if (this.seasonSelectedKey != seasonSelectedKey) {
+                    this.seasonSelectedKey = seasonSelectedKey
+                    seasonAdapter.submit(seasonCards)
+                } else {
+                    seasonAdapter.submitIfChanged(seasonCards)
+                }
                 when {
                     seasonScrollToStart -> {
                         lastSeasonAutoScrollKey = null
@@ -532,7 +540,7 @@ class VideoDetailHeaderAdapter(
             } else {
                 binding.tvSeasonOrder.text = ""
                 this.seasonSelectedKey = null
-                seasonAdapter.submit(emptyList())
+                seasonAdapter.submitIfChanged(emptyList())
                 lastSeasonAutoScrollKey = null
             }
 

@@ -69,6 +69,17 @@ class VideoCardAdapter(
         notifyItemRangeInserted(start, list.size)
     }
 
+    /** Keep existing card views and their focus when a shelf is reopened or extended. */
+    fun submitIfChanged(list: List<VideoCard>): Boolean {
+        if (items == list) return false
+        if (list.size > items.size && items == list.subList(0, items.size)) {
+            append(list.subList(items.size, list.size))
+        } else {
+            submit(list)
+        }
+        return true
+    }
+
     fun snapshot(): List<VideoCard> = items.toList()
 
     fun removeByStableKey(stableKey: String): Int {

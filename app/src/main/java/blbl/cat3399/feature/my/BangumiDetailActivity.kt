@@ -508,7 +508,7 @@ class BangumiDetailActivity : BaseActivity() {
             epId = ep.epId,
             title = title,
             coverUrl = ep.coverUrl.orEmpty(),
-            durationSec = 0,
+            durationSec = ep.durationSec,
             ownerName = "",
             ownerFace = null,
             ownerMid = null,

@@ -20,29 +20,19 @@ internal class VolumeBalanceAudioProcessor(
     level: AudioBalanceLevel = AudioBalanceLevel.Off,
 ) : BaseAudioProcessor() {
     @Volatile
-    private var level: AudioBalanceLevel = level
-
-    @Volatile
+    private var requestedLevel: AudioBalanceLevel = level
+    private var appliedLevel: AudioBalanceLevel = level
     private var params: Params = paramsFor(level)
 
-    private var sampleRateHz: Int = 48_000
-    private var channelCount: Int = 2
-    private var inputEncoding: Int = C.ENCODING_PCM_16BIT
+    private var calibratedFormat = AudioProcessor.AudioFormat.NOT_SET
     private var signalAccumulatedSec: Double = 0.0
     private var calibrationSumSquares: Double = 0.0
     private var calibrationSampleCount: Long = 0L
     private var programMeanSquare: Double? = null
-    private var currentGain: Float = 1.0f
-
-    init {
-        resetAdaptiveState()
-    }
+    private var currentGain: Float = params.startupGainLinear
 
     fun setLevel(level: AudioBalanceLevel) {
-        if (this.level == level) return
-        this.level = level
-        this.params = paramsFor(level)
-        resetAdaptiveState()
+        requestedLevel = level
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -52,14 +42,20 @@ internal class VolumeBalanceAudioProcessor(
         val out = replaceOutputBuffer(size)
         out.order(ByteOrder.nativeOrder())
 
-        val currentLevel = level
-        if (currentLevel == AudioBalanceLevel.Off || !isActive) {
+        val currentLevel = requestedLevel
+        if (currentLevel != appliedLevel) {
+            appliedLevel = currentLevel
+            params = paramsFor(currentLevel)
+            resetAdaptiveState()
+        }
+        if (currentLevel == AudioBalanceLevel.Off || outputAudioFormat == AudioProcessor.AudioFormat.NOT_SET) {
             out.put(inputBuffer)
             out.flip()
             return
         }
 
         val p = params
+        val inputEncoding = inputAudioFormat.encoding
         val bytesPerSample =
             when (inputEncoding) {
                 C.ENCODING_PCM_FLOAT -> 4
@@ -103,8 +99,8 @@ internal class VolumeBalanceAudioProcessor(
         val rms = sqrt(meanSquare)
         val rmsDb = if (rms > 0.0) (20.0 * log10(rms)) else -120.0
 
-        val sr = sampleRateHz.coerceAtLeast(8_000)
-        val ch = channelCount.coerceAtLeast(1)
+        val sr = (inputAudioFormat.sampleRate.takeIf { it > 0 } ?: 48_000).coerceAtLeast(8_000)
+        val ch = inputAudioFormat.channelCount.takeIf { it > 0 } ?: 2
         val frameCount = max(1, sampleCount / ch)
         val dtSec = frameCount.toDouble() / sr.toDouble()
 
@@ -174,26 +170,24 @@ internal class VolumeBalanceAudioProcessor(
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        when (inputAudioFormat.encoding) {
+        return when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT,
             C.ENCODING_PCM_FLOAT,
-            -> {
-                inputEncoding = inputAudioFormat.encoding
-                sampleRateHz = inputAudioFormat.sampleRate.takeIf { it > 0 } ?: 48_000
-                channelCount = inputAudioFormat.channelCount.takeIf { it > 0 } ?: 2
-                resetAdaptiveState()
-                return inputAudioFormat
-            }
-
-            else -> return AudioProcessor.AudioFormat.NOT_SET
+            -> inputAudioFormat
+            else -> AudioProcessor.AudioFormat.NOT_SET
         }
     }
 
     override fun onFlush() {
-        resetAdaptiveState()
+        // Media3 also flushes on seeks. Keep the learned gain for the same PCM format.
+        if (inputAudioFormat != calibratedFormat) {
+            calibratedFormat = inputAudioFormat
+            resetAdaptiveState()
+        }
     }
 
     override fun onReset() {
+        calibratedFormat = AudioProcessor.AudioFormat.NOT_SET
         resetAdaptiveState()
     }
 
@@ -202,7 +196,7 @@ internal class VolumeBalanceAudioProcessor(
         calibrationSumSquares = 0.0
         calibrationSampleCount = 0L
         programMeanSquare = null
-        currentGain = if (level == AudioBalanceLevel.Off) 1.0f else params.startupGainLinear
+        currentGain = params.startupGainLinear
     }
 
     private data class Params(

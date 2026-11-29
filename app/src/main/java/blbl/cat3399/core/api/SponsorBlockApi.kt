@@ -83,8 +83,11 @@ object SponsorBlockApi {
         }
 
         val exact = querySkipSegments(bvid = safeBvid, cid = cid, forceRefresh = forceRefresh)
-        if (exact.state == FetchState.SUCCESS && exact.segments.isNotEmpty()) {
-            return exact.annotate("exact_cid").also { logResult(safeBvid, cid, it) }
+        if (exact.state == FetchState.SUCCESS) {
+            val picked = pickSegmentsForCid(exact.segments, cid)
+            if (picked.isNotEmpty()) {
+                return exact.copy(segments = picked).annotate("exact_cid").also { logResult(safeBvid, cid, it) }
+            }
         }
 
         val fallback = querySkipSegments(bvid = safeBvid, cid = null, forceRefresh = forceRefresh)
@@ -455,12 +458,8 @@ object SponsorBlockApi {
         val exact = segments.filter { it.cid == cid }
         if (exact.isNotEmpty()) return exact
 
-        val uniqueKnownCids = segments.mapNotNull { it.cid }.toSet()
-        return when {
-            uniqueKnownCids.isEmpty() -> segments
-            uniqueKnownCids.size == 1 -> segments
-            else -> emptyList()
-        }
+        // Older servers omit CIDs entirely. A known CID for another part is never a match.
+        return if (segments.all { it.cid == null }) segments else emptyList()
     }
 
     internal fun isPoiSegment(category: String?, actionType: String?): Boolean {

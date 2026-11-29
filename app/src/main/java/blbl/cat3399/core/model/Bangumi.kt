@@ -24,6 +24,7 @@ data class BangumiEpisode(
     val longTitle: String,
     val coverUrl: String?,
     val badge: String?,
+    val durationSec: Int,
 )
 
 data class BangumiEpisodeSection(
