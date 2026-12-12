@@ -2,7 +2,7 @@
 
 BiliDeck 是 [sdy-17/blbl](https://github.com/sdy-17/blbl) 维护的家庭自用版第三方哔哩哔哩客户端，基于 [cat3399/blbl](https://github.com/cat3399/blbl) 修改。支持 Android 5.0 及以上设备，可用遥控器或触屏操作。
 
-**1.0.1 已于 2026-12-13 发布到家庭更新通道。** [查看更新记录](CHANGELOG.md) · [操作与验证指南](OPTIMIZATIONS.md)
+**1.0.2 已于 2026-12-13 发布到家庭更新通道。** [查看更新记录](CHANGELOG.md) · [操作与验证指南](OPTIMIZATIONS.md)
 
 ## 家庭使用
 
@@ -10,7 +10,7 @@ BiliDeck 是 [sdy-17/blbl](https://github.com/sdy-17/blbl) 维护的家庭自用
 - **播放内核**　ExoPlayer 和 IjkPlayer 随安装包提供，无需另行下载插件。在「设置 → 关于应用 → 播放器内核检测」检查本机能否加载内核。IjkPlayer 不可用时会回退到 ExoPlayer。
 - **搜索与追看**　输入关键词后，中间显示联想词，右侧显示热搜。长按词条可继续编辑。在「我的 → 追番 / 追剧」按片名查找，或筛选「有新集未看」。
 - **定位与复看**　按章节、字幕或已加载的弹幕跳转。长按字幕或弹幕保存书签，常看的片段可以命名并保存为 A-B 循环。
-- **遥控与直播**　支持手选片单、局域网手机遥控点播、直播收藏与换台。常用按键可在「设置 → 其他设置 → 自定义播放快捷键」调整。
+- **遥控与直播**　支持局域网手机遥控点播、直播收藏与换台。常用按键可在「设置 → 其他设置 → 自定义播放快捷键」调整。
 
 BiliDeck 使用独立包名，与原版 blbl 分开安装。原应用的账号、历史和本机设置不会自动迁移。
 
@@ -22,13 +22,13 @@ BiliDeck 使用独立包名，与原版 blbl 分开安装。原应用的账号�
 | --- | --- | --- |
 | 本机预览 | `io.github.sdy17.bilideck.preview` | `./gradlew :app:assemblePreview` |
 | 开发调试 | `io.github.sdy17.bilideck.debug` | `./gradlew :app:assembleDebug` |
-| 家庭正式包 | `io.github.sdy17.bilideck` | `./gradlew :app:assembleRelease -PversionName=1.0.1 -PversionCode=1000100` |
+| 家庭正式包 | `io.github.sdy17.bilideck` | `./gradlew :app:assembleRelease -PversionName=1.0.2 -PversionCode=1000200` |
 
 预览包和调试包使用调试签名，不启用家庭更新。仅试用或开发时，直接构建这两种包即可。
 
 构建家庭正式包时，维护者需在本地准备 `keystore/release.keystore`，通过私有构建环境或被忽略的本地配置提供签名参数及本应用专用的更新凭据。缺少更新凭据时，Gradle 会阻止生成可安装的正式包。请勿提交凭据、签名文件或公开分发家庭安装包。
 
-正式包输出到 `app/build/outputs/apk/release/app-release.apk`。后续升级须使用相同签名和更大的 `versionCode`。例如，1.0.2 使用版本码 1000200。构建完成后，在家庭后台「应用管理 → 版本中心」选择 **BiliDeck** 上传发布。Gradle 构建本身不会发布版本。
+正式包输出到 `app/build/outputs/apk/release/app-release.apk`。后续升级须使用相同签名和更大的 `versionCode`。例如，1.0.3 使用版本码 1000300。构建完成后，在家庭后台「应用管理 → 版本中心」选择 **BiliDeck** 上传发布。Gradle 构建本身不会发布版本。
 
 [Android checks](.github/workflows/android-checks.yml) 运行单测、Lint、调试及预览打包和 R8 检查。[正式包工作流](.github/workflows/android-release.yml) 仅在私有仓库生成签名 APK，公开仓库只校验压缩构建。[内核检查](.github/workflows/ijkplayer-kernel.yml) 验证 AAR 校验值、JNI 接口、四种 CPU 架构和 ELF 的 16 KB 页对齐。
 

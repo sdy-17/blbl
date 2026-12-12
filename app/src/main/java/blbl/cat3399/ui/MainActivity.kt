@@ -1184,9 +1184,16 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
         if (tabLayout?.isShown == true) {
             val host = rootFragment as? TabContentSwitchFocusHost
             if (host != null) {
-                armSidebarCollapseAfterFocusTransfer()
-                host.requestFocusCurrentPagePrimaryItemFromContentSwitch()
-                return true
+                // Enter the page before requesting its cards. Page focus guards reject
+                // requests originating outside the page, including the sidebar.
+                val strip = tabLayout.getChildAt(0) as? ViewGroup
+                val index = tabLayout.selectedTabPosition.takeIf { it >= 0 } ?: 0
+                val tab = strip?.getChildAt(index)
+                if (tab?.requestFocus() == true) {
+                    armSidebarCollapseAfterFocusTransfer()
+                    host.requestFocusCurrentPagePrimaryItemFromContentSwitch()
+                    return true
+                }
             }
         }
 

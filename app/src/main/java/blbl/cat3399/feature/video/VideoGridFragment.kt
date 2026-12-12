@@ -80,12 +80,9 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         } ?: HomePicks()
     }
     private var gridOwner: String? = null
-    private var toolbar: FeedToolbar? = null
     private var pageJob: Job? = null
     private var action = GridAction.NONE
     private val manualContinuation get() = action != GridAction.NONE
-    private val useToolbar get() = parentFragment is HomeFragment &&
-        (source == SRC_RECOMMEND || source == SRC_POPULAR)
     private var committedPage = PagingKey(page = 1, recommendFetchRow = 1)
     private var committedEnd = false
     private val binding get() = _binding!!
@@ -132,7 +129,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         page.emptyAction.setOnClickListener { runGridAction() }
         page.emptyAction.setOnKeyListener { _, code, event ->
             if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP) {
-                toolbar?.focus() == true || focusSelectedTabIfAvailable()
+                focusSelectedTabIfAvailable()
             } else false
         }
         AppLog.d("VideoGrid", "onCreateView source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
@@ -153,14 +150,13 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     onCardRemoved = { stableKey ->
                         if (!ownsGrid()) return@VideoCardActionController
                         candidates.removeAll { it.stableKey() == stableKey }
-                        val removedPick = picks.remove(stableKey)
+                        picks.remove(stableKey)
                         (_binding?.recycler).removeVideoCardAndRestoreFocus(
                             adapter = adapter,
                             stableKey = stableKey,
                             isAlive = { isResumed && ownsGrid() && canRestoreGridFocus() },
                             onEmpty = { focusCard(0) },
                         )
-                        toolbar?.render(updateBadges = removedPick)
                         if (adapter.itemCount == 0) updateAfterLocalChange()
                     },
                 )
@@ -168,10 +164,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 VideoCardAdapter(
                     onClick = { card, pos ->
                         if (!isResumed || !ownsGrid()) return@VideoCardAdapter
-                        if (picks.editing && toolbar != null) {
-                            toolbar?.toggle(card)
-                            return@VideoCardAdapter
-                        }
                         requireContext().openVideoFromPlaybackHandle(
                             playbackHandle = playbackHandle(),
                             position = pos,
@@ -186,14 +178,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 )
         }
         attachOwner()
-        if (useToolbar) {
-            val page = checkNotNull(layout)
-            adapter.pickNumber = picks::number
-            toolbar = FeedToolbar(page, picks, adapter, source == SRC_RECOMMEND,
-                alive = { layout === page && isResumed && ownsGrid() }, focusTab = ::focusSelectedTabIfAvailable,
-                focusCard = ::focusCard, returnToCards = { focusCard(lastFocusedAdapterPosition ?: 0) },
-                refresh = { handleRefreshKey() }, refilter = ::applyDuration)
-        }
         renderAction()
         binding.recycler.adapter = adapter
         binding.recycler.setHasFixedSize(true)
@@ -227,7 +211,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     object : DpadGridController.Callbacks {
                         override fun onTopEdge(): Boolean {
                             captureCurrentFocusedAdapterPosition()
-                            if (toolbar?.focus() != true) focusSelectedTabIfAvailable()
+                            focusSelectedTabIfAvailable()
                             return true
                         }
 
@@ -286,7 +270,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         layout?.skeleton?.columns = columns
         attachOwner()
         if (source == SRC_RECOMMEND) reloadRecommendationRules()
-        toolbar?.render()
         viewportFillMonitor?.scheduleCheck()
         maybeTriggerInitialLoad()
         maybeConsumePendingFocusFirstCard()
@@ -315,7 +298,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     override fun onPause() {
-        toolbar?.dismissManager()
         captureCurrentFocusedAdapterPosition()
         clearPendingFocusFlags()
         pendingFocusFirstCardAfterRefresh = false
@@ -354,7 +336,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         initialLoadTriggered = true
     }
 
-    internal fun finishPicking(): Boolean = toolbar?.finish() == true
+    internal fun finishPicking(): Boolean = false
 
     private fun focusCard(position: Int) {
         val b = _binding ?: return
@@ -401,7 +383,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     private fun applyDuration() {
         val cards = candidates.filter(::accepts)
         adapter.submitIfChanged(cards)
-        toolbar?.render()
         binding.recycler.scrollToPosition(0)
         lastFocusedAdapterPosition = 0
         updateAfterLocalChange()
@@ -430,9 +411,8 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         val next = RecommendationFilters.read(requireContext())
         if (next == recommendationRules) return
         recommendationRules = next
-        val pruned = picks.retain(next::accepts)
+        picks.retain(next::accepts)
         if (candidates.isEmpty()) {
-            toolbar?.render(updateBadges = pruned)
             if (initialLoadTriggered || action == GridAction.CLEAR_DURATION || picks.duration.conflictsWithMinimum(next.minimumSeconds)) {
                 updateAfterLocalChange()
             }
@@ -446,7 +426,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         val hadGridFocus = recycler.hasFocus() || (selectedPosition != null && activity?.currentFocus == null)
         if (hadGridFocus && visible.isEmpty()) dpadGridController?.parkFocusForDataSetReset()
         val changed = adapter.submitIfChanged(visible)
-        toolbar?.render(updateBadges = pruned)
         if (!changed && visible.isNotEmpty()) return
         updateAfterLocalChange()
         if (visible.isEmpty()) {
@@ -534,7 +513,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     candidates.clear()
                 }
                 applied.items.forEach { loadedStableKeys.add(it.stableKey()) }
-                val visible = if (source == SRC_RECOMMEND || useToolbar) {
+                val visible = if (source == SRC_RECOMMEND) {
                     candidates.addAll(applied.items)
                     applied.items.filter(::accepts)
                 } else applied.items
@@ -559,7 +538,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     dpadGridController?.parkFocusForDataSetReset()
                 }
                 renderAction()
-                toolbar?.render()
                 if (adapter.itemCount == 0) {
                     dpadGridController?.unparkFocusAfterDataSetReset()
                     if (isResumed && restoreEmpty && canRestoreGridFocus()) {
@@ -812,7 +790,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
 
     override fun onDestroyView() {
         AppLog.d("VideoGrid", "onDestroyView source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
-        toolbar?.dismissManager()
         initialLoadTriggered = false
         dpadGridController?.release()
         dpadGridController = null
@@ -820,7 +797,6 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         viewportFillMonitor = null
         cancelPageLoad()
         clearPendingFocusFlags()
-        toolbar = null
         binding.recycler.adapter = null
         layout = null
         super.onDestroyView()
