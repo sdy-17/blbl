@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_back">返回</string>
+    <string name="action_user_info">帐号信息</string>
+    <string name="action_like">点赞</string>
+    <string name="action_coin">投币</string>
+    <string name="following_title">我的关注</string>
+    <string name="following_need_login">关注列表需要登录</string>
+    <string name="dynamic_need_login">动态页需要登录</string>
+    <string name="login_qr_code">哔哩哔哩登录二维码</string>
+    <string name="login_refresh_qr_code">刷新二维码</string>
+
+    <string name="player_btn_previous">上一个视频</string>
+    <string name="player_btn_play_pause">播放或暂停</string>
+    <string name="player_btn_next">下一个视频</string>
+    <string name="player_btn_toggle_danmaku">开启或关闭弹幕</string>
+    <string name="player_btn_settings">播放设置</string>
+    <string name="player_seek_progress">播放进度</string>
+    <string name="player_online_placeholder">-人正在观看</string>
+    <string name="stat_placeholder" translatable="false">-</string>
+    <string name="stat_views">播放量</string>
+    <string name="stat_danmaku">弹幕数</string>
+    <string name="stat_live_online">直播人气</string>
+
+    <string name="video_parts">分P</string>
+    <string name="video_recommendations">推荐视频</string>
+    <string name="video_description_more" translatable="false">...</string>
+    <string name="badge_live" translatable="false">LIVE</string>
+    <string name="badge_up" translatable="false">UP</string>
+    <string name="choice_checkmark" translatable="false">✓</string>
+
+    <string name="comment_image">评论图片</string>
+    <string name="comment_image_previous">上一张图片</string>
+    <string name="comment_image_next">下一张图片</string>
+    <string name="comment_image_first">查看第 1 张评论图片</string>
+    <string name="comment_image_second">查看第 2 张评论图片</string>
+    <string name="comment_image_third">查看第 3 张评论图片</string>
+</resources>

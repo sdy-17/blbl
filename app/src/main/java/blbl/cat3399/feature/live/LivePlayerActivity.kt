@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.KeyEvent
 import android.graphics.SurfaceTexture
 import android.view.Surface
@@ -18,15 +19,14 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.MarginLayoutParams
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -37,11 +37,12 @@ import blbl.cat3399.R
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.api.BiliApiException
 import blbl.cat3399.core.log.AppLog
-import blbl.cat3399.core.model.Danmaku
 import blbl.cat3399.core.model.LiveSuperChat
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppPrefs
+import blbl.cat3399.core.prefs.PerformanceProfile
 import blbl.cat3399.core.prefs.PlayerCustomShortcutAction
+import blbl.cat3399.core.prefs.PlaybackTool
 import blbl.cat3399.core.prefs.PlayerCustomShortcutTrigger
 import blbl.cat3399.core.prefs.PlayerCustomShortcutsStore
 import blbl.cat3399.core.ui.AppToast
@@ -67,6 +68,7 @@ import blbl.cat3399.feature.player.PlayerTouchController
 import blbl.cat3399.feature.player.PlayerTouchGestureHost
 import blbl.cat3399.feature.player.PlayerUpQuickCardController
 import blbl.cat3399.feature.player.PlayerUiMode
+import blbl.cat3399.feature.player.SleepOption
 import blbl.cat3399.feature.player.opacityText
 import blbl.cat3399.feature.player.areaText
 import blbl.cat3399.feature.player.danmaku.DanmakuSessionSettings
@@ -88,12 +90,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private object LivePlayerSettingKeys {
+    const val SAVED = "saved"
+    const val FOLLOWING = "following"
+    const val AUDIO_ONLY = "audio_only"
+    const val SLEEP_TIMER = "sleep_timer"
     const val QUALITY = "quality"
     const val LINE = "line"
+    const val RECONNECT = "reconnect"
     const val HIGH_BITRATE = "high_bitrate"
     const val AUDIO_BALANCE = "audio_balance"
     const val PLAYER_ENGINE = "player_engine"
@@ -130,7 +138,7 @@ class LivePlayerActivity : BaseActivity() {
                     !PlayerCustomShortcutsStore.isForbiddenKeyCode(keyCode)
             },
             bindingsForKey = { keyCode ->
-                val bindings = BiliClient.prefs.playerCustomShortcuts.filter { it.keyCode == keyCode }
+                val bindings = BiliClient.prefs.shortcutsForKey(keyCode)
                 PlayerCustomShortcutBindings(
                     shortAction =
                         bindings.firstOrNull { it.trigger == PlayerCustomShortcutTrigger.SHORT_PRESS }
@@ -153,15 +161,28 @@ class LivePlayerActivity : BaseActivity() {
         )
     }
     private var debugJob: Job? = null
-    private var autoFailoverJob: Job? = null
+    private val playbackRequests = LivePlaybackRequests()
+    private val playback = LivePlaybackControls()
+    private val wantsPlayback get() = playback.wantsPlayback
+    private var sleepTimerJob: Job? = null
+    private val audioOnly get() = playback.audioOnly
+    private var audioOnlyHint: TextView? = null
+    private var foreground = false
+    private var sourceReady = false
+    private var applyingSource = false
+    private val following: LiveFollowingPicker = LiveFollowingPicker(this, { currentRoomId }) { room ->
+        switchRoom(SavedLiveRoom.from(room), room.uid, room.faceUrl)
+    }
+    private lateinit var roomStore: LiveRoomStore
+    private var savedRooms = SavedLiveRooms.EMPTY
     private var liveEntryReportedRoomId: Long = 0L
     private var finishOnBackKeyUp: Boolean = false
     private var controlsVisible: Boolean = false
     private var lastInteractionAtMs: Long = 0L
-    private var autoFailoverWindowStartAtMs: Long = 0L
-    private var autoFailoverSwitchCount: Int = 0
-    private var autoFailoverLastSwitchAtMs: Long = 0L
-    private var autoFailoverInFlight: Boolean = false
+    private val retryBudget = LiveRetryBudget()
+    private var bufferingTimeoutJob: Job? = null
+    private var canRetryNow = false
+    private lateinit var connectionHint: TextView
     private var behindLiveWindowWindowStartAtMs: Long = 0L
     private var behindLiveWindowRecoverCount: Int = 0
     private var behindLiveWindowLastRecoverAtMs: Long = 0L
@@ -183,6 +204,7 @@ class LivePlayerActivity : BaseActivity() {
 
     private var roomId: Long = 0L
     private var realRoomId: Long = 0L
+    private val currentRoomId get() = realRoomId.takeIf { it > 0 } ?: roomId
     private var roomUid: Long = 0L
     private var roomTitle: String = ""
     private var roomUname: String = ""
@@ -192,11 +214,16 @@ class LivePlayerActivity : BaseActivity() {
     private val debug = PlayerDebugMetrics()
     @Volatile private var liveHlsDebugInfo: LiveHlsDebugInfo? = null
 
-    private var lastPlay: BiliApi.LivePlayUrl? = null
+    private var catalog: LiveLineCatalog? = null
+    private val lastPlay get() = catalog?.play
+    private var appliedStream: LiveSession? = null
+    private var roomInfoAtMs: Long? = null
     private var lastLiveStatus: Int = 0
     private var transientPlaybackResumeRequested: Boolean? = null
 
     private var messageClient: LiveMessageClient? = null
+    private var messageJob: Job? = null
+    private var messageGeneration = 0L
     private var liveDanmakuBaseUptimeMs: Long = 0L
     private var liveDanmakuLastAppendMs: Int = Int.MIN_VALUE
     private var temporarySuperChatPreviewStarted = false
@@ -212,6 +239,11 @@ class LivePlayerActivity : BaseActivity() {
                 null,
             )
         binding = ActivityPlayerBinding.bind(root)
+        connectionHint = playerInflater.inflate(R.layout.view_live_recovery, binding.root, false) as TextView
+        binding.root.addView(connectionHint, binding.root.indexOfChild(binding.bufferingOverlay))
+        connectionHint.setOnClickListener {
+            if (canRetryNow && !isTouchLocked() && binding.settingsPanel.visibility != View.VISIBLE) reconnect()
+        }
         upQuickCard =
             PlayerUpQuickCardController(
                 activity = this,
@@ -225,17 +257,26 @@ class LivePlayerActivity : BaseActivity() {
         PlayerUiMode.applyLive(this, binding)
         resetBufferingOverlayState()
 
-        roomId = intent.getLongExtra(EXTRA_ROOM_ID, 0L)
-        roomTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        roomUname = intent.getStringExtra(EXTRA_UNAME).orEmpty()
+        val state = savedInstanceState?.getBundle(EXTRA_CONTROLS) ?: intent.getBundleExtra(EXTRA_CONTROLS)
+        roomId = state?.getLong(EXTRA_ROOM_ID) ?: intent.getLongExtra(EXTRA_ROOM_ID, 0L)
+        roomTitle = state?.getString(EXTRA_TITLE) ?: intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        roomUname = state?.getString(EXTRA_UNAME) ?: intent.getStringExtra(EXTRA_UNAME).orEmpty()
         if (roomId <= 0L) {
             AppToast.show(this, "缺少 room_id")
             finish()
             return
         }
 
+        if (state != null) {
+            playback.restore(
+                play = state.getBoolean(STATE_PLAY, true),
+                minutes = state.getInt(STATE_TIMER_MINUTES),
+                deadlineMs = state.getLong(STATE_TIMER_DEADLINE),
+            )
+        }
+        updateRoomTitle()
         val sessionOverrideJson =
-            intent.getStringExtra(EXTRA_ENGINE_SWITCH_SESSION_JSON)
+            (state?.getString(EXTRA_ENGINE_SWITCH_SESSION_JSON) ?: intent.getStringExtra(EXTRA_ENGINE_SWITCH_SESSION_JSON))
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
         session =
@@ -277,8 +318,11 @@ class LivePlayerActivity : BaseActivity() {
         binding.btnUp.visibility = View.GONE
         binding.btnLike.visibility = View.GONE
         binding.btnCoin.visibility = View.GONE
-        binding.btnFav.visibility = View.GONE
-        binding.btnListPanel.visibility = View.GONE
+        binding.btnFav.visibility = View.VISIBLE
+        binding.btnFav.setOnClickListener { showSavedRooms() }
+        binding.btnListPanel.visibility = View.VISIBLE
+        binding.btnListPanel.contentDescription = "关注换台"
+        binding.btnListPanel.setOnClickListener { following.open() }
         binding.btnClosePlayer.visibility = View.GONE
         binding.btnComments.visibility = View.GONE
 
@@ -288,17 +332,7 @@ class LivePlayerActivity : BaseActivity() {
         val desiredEngineKind = session.engineKind
         val engineKind =
             if (desiredEngineKind == PlayerEngineKind.IjkPlayer && !IjkPlayerPlugin.isInstalled(this)) {
-                val status = IjkPlayerPlugin.status(this)
-                val text =
-                    if (status == IjkPlayerPlugin.InstallStatus.NeedsUpdate) {
-                        "IjkPlayer 插件需要更新，已临时使用 ExoPlayer"
-                    } else {
-                        "IjkPlayer 插件未安装，已临时使用 ExoPlayer"
-                    }
-                AppToast.showLong(this, text)
-                IjkPlayerPluginUi.ensureInstalled(this) {
-                    if (!isFinishing && !isDestroyed) recreate()
-                }
+                AppToast.showLong(this, "内置 IjkPlayer 不可用，已临时使用 ExoPlayer")
                 PlayerEngineKind.ExoPlayer
             } else {
                 desiredEngineKind
@@ -328,6 +362,17 @@ class LivePlayerActivity : BaseActivity() {
             }
         player = engine
         applyRenderForEngine(engine, prefs)
+        if (engine is ExoPlayerEngine) {
+            engine.exoPlayer.addListener(
+                object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_TRACKS_CHANGED) || events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                            checkAudioSelection(player)
+                        }
+                    }
+                },
+            )
+        }
         (engine as? ExoPlayerEngine)?.exoPlayer?.addAnalyticsListener(
             object : AnalyticsListener {
                 override fun onVideoDecoderInitialized(
@@ -376,25 +421,40 @@ class LivePlayerActivity : BaseActivity() {
                         resetBufferingOverlayState()
                         return
                     }
+                    if (applyingSource) playbackRequests.cancel()
                     AppLog.e("LivePlayer", "onPlayerError", error)
                     val playbackException = error as? PlaybackException
                     if (playbackException != null && tryRecoverBehindLiveWindow(playbackException)) {
                         return
                     }
-                    if (tryAutoFailoverOnError(error)) {
-                        return
-                    }
+                    val network = playbackException?.let(::shouldAutoFailoverOnError) == true
+                    // The Ijk plugin reports a generic native error without a typed HTTP status.
+                    val nativeStreamError = engine is IjkPlayerEngine && error !is IjkPlayerEngine.IjkPluginNotInstalledException
+                    if ((network || nativeStreamError) && scheduleReconnect(rotateLine = true)) return
+                    sourceReady = false
+                    disconnectMessages()
                     resetBufferingOverlayState()
-                    if (playbackException != null) {
-                        AppToast.show(this@LivePlayerActivity, "播放失败：${playbackException.errorCodeName}")
+                    if (audioOnly && playbackException != null && !network &&
+                        setAudioOnly(false)
+                    ) {
+                        // Retry once with video enabled. The normal error path handles a second failure.
+                        AppToast.show(this@LivePlayerActivity, "纯音频播放失败，正在恢复视频")
+                        requestPlayback()
                         return
                     }
-                    AppToast.showLong(this@LivePlayerActivity, "播放失败：${error.message ?: "未知错误"}")
+                    val reason = when {
+                        network || nativeStreamError -> "直播连接中断"
+                        playbackException != null -> "播放失败 · ${playbackException.errorCodeName}"
+                        else -> "播放失败"
+                    }
+                    showConnectionFailure(reason)
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    retryBudget.onPlayingChanged(isPlaying, SystemClock.elapsedRealtime())
                     updatePlayPauseIcon(isPlaying)
-                    noteUserInteraction()
+                    binding.danmakuView.invalidate()
+                    if (foreground) noteUserInteraction()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -402,15 +462,24 @@ class LivePlayerActivity : BaseActivity() {
                         debug.rebufferCount++
                     }
                     when (playbackState) {
-                        Player.STATE_BUFFERING ->
+                        Player.STATE_BUFFERING -> if (foreground && wantsPlayback && !canRetryNow) {
                             showBufferingOverlay(
                                 resetSpeedSample = debug.lastPlaybackState != Player.STATE_BUFFERING,
                             )
+                        }
                         Player.STATE_READY,
                         Player.STATE_IDLE,
                         Player.STATE_ENDED -> resetBufferingOverlayState()
                     }
                     debug.lastPlaybackState = playbackState
+                    watchBuffering(playbackState)
+                    updateAudioOnlyHint()
+                    if (playbackState == Player.STATE_ENDED && foreground && wantsPlayback && sourceReady &&
+                        !playbackRequests.loading && !isPlayerTeardownInProgress()
+                    ) {
+                        disconnectMessages()
+                        showConnectionFailure("直播流已结束")
+                    }
                 }
 
                 override fun onVideoSizeChanged(width: Int, height: Int) {
@@ -424,8 +493,7 @@ class LivePlayerActivity : BaseActivity() {
         )
 
         binding.btnPlayPause.setOnClickListener {
-            val p = player ?: return@setOnClickListener
-            if (p.isPlaying) p.pause() else p.play()
+            togglePlayback()
             setControlsVisible(true)
         }
         binding.btnAdvanced.setOnClickListener {
@@ -444,10 +512,7 @@ class LivePlayerActivity : BaseActivity() {
             }
         }
         binding.btnDanmaku.setOnClickListener {
-            session = session.copy(danmaku = session.danmaku.copy(enabled = !session.danmaku.enabled))
-            binding.danmakuView.invalidate()
-            superChatOverlay.setEnabled(session.danmaku.enabled)
-            updateDanmakuButton()
+            toggleLiveDanmaku()
             setControlsVisible(true)
         }
 
@@ -467,12 +532,157 @@ class LivePlayerActivity : BaseActivity() {
         binding.root.requestFocus()
 
         setupSettingsPanel()
+        if (engine is ExoPlayerEngine && state?.getBoolean(STATE_AUDIO_ONLY) == true) setAudioOnly(true)
         // Live default: keep OSD hidden. User brings it up via D-pad / OK / Menu keys.
         binding.settingsPanel.visibility = View.GONE
         setControlsVisible(false)
+        updatePlayPauseIcon(false)
         updateDanmakuButton()
+    }
 
-        lifecycleScope.launch { loadAndPlay(initial = true) }
+    private fun controlState(engineKind: PlayerEngineKind = session.engineKind): Bundle {
+        val now = SystemClock.elapsedRealtime()
+        return Bundle().apply {
+            putLong(EXTRA_ROOM_ID, currentRoomId)
+            putString(EXTRA_TITLE, roomTitle)
+            putString(EXTRA_UNAME, roomUname)
+            putString(EXTRA_ENGINE_SWITCH_SESSION_JSON, session.copy(engineKind = engineKind).toEngineSwitchJsonString())
+            putBoolean(STATE_PLAY, wantsPlayback)
+            putBoolean(STATE_AUDIO_ONLY, audioOnly && engineKind == PlayerEngineKind.ExoPlayer)
+            putInt(STATE_TIMER_MINUTES, playback.timer.option.minutes)
+            putLong(STATE_TIMER_DEADLINE, now + playback.timer.remainingMs(now))
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (roomId > 0) outState.putBundle(EXTRA_CONTROLS, controlState())
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isPlayerTeardownInProgress() || player == null) return
+        foreground = true
+        if (!::roomStore.isInitialized || !roomStore.active()) {
+            if (::roomStore.isInitialized) PopupHost.peek(this)?.dismissModal()
+            roomStore = LiveRoomStore.from(this)
+        }
+        savedRooms = roomStore.read()
+        updateRoomTitle()
+        updateDebugOverlay()
+        scheduleSleepTimer()
+        binding.playerView.keepScreenOn = wantsPlayback
+        if (wantsPlayback) requestPlayback()
+    }
+
+    private fun togglePlayback(): Boolean = controlPlayback(LivePlaybackCommand.TOGGLE)
+
+    private fun controlPlayback(command: LivePlaybackCommand): Boolean {
+        val engine = player ?: return false
+        if (!foreground || isPlayerTeardownInProgress()) return false
+        if (canRetryNow && command != LivePlaybackCommand.PAUSE) {
+            reconnect()
+            return wantsPlayback
+        }
+        val action = playback.handle(
+            command = command,
+            loading = playbackRequests.loading,
+            canResume = sourceReady && engine.playbackState != Player.STATE_IDLE && engine.playbackState != Player.STATE_ENDED,
+            playWhenReady = engine.playWhenReady,
+        )
+        binding.playerView.keepScreenOn = wantsPlayback
+        when (action) {
+            LivePlaybackAction.NONE -> Unit
+            LivePlaybackAction.PAUSE -> pausePlayback(discardSource = playbackRequests.loading)
+            LivePlaybackAction.RELOAD -> requestPlayback()
+            LivePlaybackAction.RESUME -> {
+                engine.play()
+                if (engine.playbackState == Player.STATE_BUFFERING) showBufferingOverlay()
+                watchBuffering(engine.playbackState)
+                syncLiveMessages()
+            }
+        }
+        updateAudioOnlyHint()
+        return wantsPlayback
+    }
+
+    private fun pausePlayback(discardSource: Boolean = false) {
+        playbackRequests.cancel()
+        retryBudget.reset()
+        bufferingTimeoutJob?.cancel()
+        showConnectionStatus(null)
+        transientPlaybackResumeRequested = null
+        player?.pause()
+        if (discardSource) {
+            sourceReady = false
+            player?.stop()
+        }
+        binding.playerView.keepScreenOn = false
+        resetBufferingOverlayState()
+        disconnectMessages()
+        updatePlayPauseIcon(false)
+        updateAudioOnlyHint()
+    }
+
+    private fun localRoom() = SavedLiveRoom(currentRoomId, roomUname, roomTitle)
+
+    private fun updateRoomTitle() {
+        binding.tvTitle.text = listOf(roomTitle, roomUname).filter { it.isNotBlank() }
+            .joinToString(" · ").ifBlank { "直播间 $currentRoomId" }
+        val saved = currentRoomId in savedRooms.ids
+        binding.btnFav.contentDescription = if (saved) "已在本机收藏，打开收藏换台" else "本机收藏与换台"
+        binding.btnFav.imageTintList = ContextCompat.getColorStateList(
+            this, if (saved) R.color.blbl_blue else R.color.player_button_tint,
+        )
+    }
+
+    private fun showSavedRooms() {
+        if (!foreground || isPlayerTeardownInProgress() || isTouchLocked()) return
+        following.cancelPending()
+        LiveSavedPicker(
+            activity = this,
+            store = roomStore,
+            alive = { foreground && !isPlayerTeardownInProgress() },
+            changed = {
+                savedRooms = roomStore.read()
+                updateRoomTitle()
+                refreshSettings()
+            },
+            current = ::localRoom,
+            canonicalId = { if (it == roomId) currentRoomId else it },
+            restoreAfterSwitch = { binding.root.requestFocus() },
+            select = { switchRoom(it) },
+        ).open()
+    }
+
+    private fun switchRoom(room: SavedLiveRoom, uid: Long = 0L, face: String? = null) {
+        if (!foreground || isPlayerTeardownInProgress() || room.id <= 0L || room.id == currentRoomId) return
+        following.cancelPending()
+        resetPlaybackRecoveryState()
+        disconnectMessages()
+        sourceReady = false
+        player?.stop()
+        roomId = room.id
+        realRoomId = 0
+        roomTitle = room.title
+        roomUname = room.name
+        roomUid = uid
+        roomFace = face
+        intent.putExtra(EXTRA_ROOM_ID, roomId).putExtra(EXTRA_TITLE, roomTitle).putExtra(EXTRA_UNAME, roomUname)
+        catalog = null
+        appliedStream = null
+        roomInfoAtMs = null
+        lastLiveStatus = 0
+        session = session.copy(lineOrder = 1, originFailCount = 0)
+        upQuickCard.setOwner(roomUid, roomUname, roomFace)
+        updateRoomTitle()
+        binding.settingsPanel.visibility = View.GONE
+        setControlsVisible(false)
+        binding.root.requestFocus()
+        refreshSettings()
+        val channel = roomUname.ifBlank { roomTitle }.ifBlank { "房间 $roomId" }
+        showSeekHint(if (wantsPlayback) "换台 · $channel" else "已暂停 · $channel")
+        if (wantsPlayback) requestPlayback()
     }
 
     private fun prepareTransientPlaybackExit() {
@@ -487,7 +697,7 @@ class LivePlayerActivity : BaseActivity() {
         transientPlaybackResumeRequested = null
         if (exitRequested || isFinishing || isDestroyed || isChangingConfigurations) return
         val engine = player ?: return
-        if (shouldResume) {
+        if (shouldResume && sourceReady && wantsPlayback) {
             engine.playWhenReady = true
         }
     }
@@ -502,6 +712,7 @@ class LivePlayerActivity : BaseActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) clearLiveCustomShortcutPending()
         if (hasFocus) Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
     }
 
@@ -511,6 +722,8 @@ class LivePlayerActivity : BaseActivity() {
         listOf(
             binding.btnPlayPause,
             binding.btnDanmaku,
+            binding.btnFav,
+            binding.btnListPanel,
             binding.btnAdvanced,
         ).forEach { it.nextFocusUpId = R.id.btn_up_quick_profile }
         upQuickCard.setupActions()
@@ -535,6 +748,15 @@ class LivePlayerActivity : BaseActivity() {
     }
 
     override fun onStop() {
+        foreground = false
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        resetPlaybackRecoveryState()
+        following.stop()
+        pausePlayback(discardSource = true)
+        debugJob?.cancel()
+        binding.danmakuView.setDebugEnabled(false)
+        autoHideJob?.cancel()
         touchController?.onStop()
         clearLiveCustomShortcutPending()
         super.onStop()
@@ -544,15 +766,13 @@ class LivePlayerActivity : BaseActivity() {
         val t0 = SystemClock.elapsedRealtime()
         AppLog.i("LivePlayer", "activity:onDestroy:start")
         transientPlaybackResumeRequested = null
-        messageClient?.close()
-        messageClient = null
-        superChatLoadJob?.cancel()
+        disconnectMessages()
         if (::superChatOverlay.isInitialized) superChatOverlay.release()
         releaseTouchGestures()
         seekHintJob?.cancel()
         debugJob?.cancel()
-        autoFailoverJob?.cancel()
-        autoFailoverInFlight = false
+        playbackRequests.cancel()
+        bufferingTimeoutJob?.cancel()
         autoHideJob?.cancel()
         upQuickCard.release()
         resetBufferingOverlayState()
@@ -573,8 +793,8 @@ class LivePlayerActivity : BaseActivity() {
     override fun finish() {
         exitRequested = true
         transientPlaybackResumeRequested = null
-        autoFailoverJob?.cancel()
-        autoFailoverInFlight = false
+        playbackRequests.cancel()
+        bufferingTimeoutJob?.cancel()
         runCatching { player?.pause() }
         if (::binding.isInitialized) {
             binding.playerView.player = null
@@ -686,6 +906,13 @@ class LivePlayerActivity : BaseActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
+        if (shortcutPressController.consumeHandledKey(
+                keyCode,
+                isUp = event.action == KeyEvent.ACTION_UP,
+                isRepeat = event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0,
+                canceled = event.isCanceled,
+            )
+        ) return true
 
         // LivePlayerActivity uses global exit shortcuts (BACK/ESC/B).
         // When a modal popup is showing, bypass these shortcuts and let the popup consume keys first.
@@ -728,6 +955,10 @@ class LivePlayerActivity : BaseActivity() {
     private fun dispatchLiveKeyEventWithoutCustomShortcut(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         if (event.action == KeyEvent.ACTION_UP) {
+            if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN) return true
+            if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
+                keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE
+            ) return true
             if (isExitKey(keyCode)) {
                 if (finishOnBackKeyUp) {
                     finishOnBackKeyUp = false
@@ -741,6 +972,14 @@ class LivePlayerActivity : BaseActivity() {
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
 
         when (keyCode) {
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (event.repeatCount == 0 && foreground && !isTouchLocked()) {
+                    val step = if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP) 1 else -1
+                    if (BiliClient.cookies.hasSessData()) following.open(step = step)
+                    else roomStore.read().adjacent(currentRoomId, step)?.let { switchRoom(it) } ?: showSavedRooms()
+                }
+                return true
+            }
             KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_SETTINGS,
             KeyEvent.KEYCODE_INFO,
@@ -776,6 +1015,10 @@ class LivePlayerActivity : BaseActivity() {
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER,
             -> {
+                if (canRetryNow && !hasControlsFocus() && !isTouchLocked()) {
+                    if (event.repeatCount == 0) reconnect()
+                    return true
+                }
                 if (binding.settingsPanel.visibility != View.VISIBLE && !hasControlsFocus()) {
                     setControlsVisible(true)
                     focusLastOsdControlOrFirst()
@@ -792,7 +1035,15 @@ class LivePlayerActivity : BaseActivity() {
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE,
             -> {
-                binding.btnPlayPause.performClick()
+                if (event.repeatCount == 0) {
+                    val command = when (keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> LivePlaybackCommand.PLAY
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> LivePlaybackCommand.PAUSE
+                        else -> LivePlaybackCommand.TOGGLE
+                    }
+                    controlPlayback(command)
+                    setControlsVisible(true)
+                }
                 return true
             }
 
@@ -842,6 +1093,8 @@ class LivePlayerActivity : BaseActivity() {
     }
 
     private fun canDispatchLiveCustomShortcut(): Boolean =
+        foreground && hasWindowFocus() && PopupHost.peek(this)?.hasModalView() != true &&
+        touchController?.isGestureActive() != true && !isTouchLocked() &&
         PlayerCustomShortcutInputPolicy.canDispatchInLive(
             hasInteractiveOsd = controlsVisible,
             hasSettingsPanel = binding.settingsPanel.visibility == View.VISIBLE,
@@ -856,6 +1109,7 @@ class LivePlayerActivity : BaseActivity() {
 
     private fun isLiveCustomShortcutActionSupported(action: PlayerCustomShortcutAction): Boolean =
         when (action) {
+            is PlayerCustomShortcutAction.Tool -> action.tool.liveOnly || action.tool == PlaybackTool.TIMER
             PlayerCustomShortcutAction.ShowOsd,
             PlayerCustomShortcutAction.OpenSettings,
             PlayerCustomShortcutAction.TogglePlayPause,
@@ -872,6 +1126,18 @@ class LivePlayerActivity : BaseActivity() {
 
     private fun applyLiveCustomShortcut(keyCode: Int, action: PlayerCustomShortcutAction): Boolean {
         when (action) {
+            is PlayerCustomShortcutAction.Tool -> {
+                noteUserInteraction()
+                when (action.tool) {
+                    PlaybackTool.LIVE_ROOMS -> showSavedRooms()
+                    PlaybackTool.LIVE_AUDIO -> toggleAudioOnly()
+                    PlaybackTool.LIVE_RECONNECT -> reconnect()
+                    PlaybackTool.TIMER -> showSleepTimerDialog()
+                    else -> return false
+                }
+                return true
+            }
+
             PlayerCustomShortcutAction.ShowOsd -> {
                 noteUserInteraction()
                 setControlsVisible(true)
@@ -893,19 +1159,14 @@ class LivePlayerActivity : BaseActivity() {
 
             PlayerCustomShortcutAction.TogglePlayPause -> {
                 noteUserInteraction()
-                val engine = player ?: return true
-                val willPlay = !engine.isPlaying
-                if (willPlay) engine.play() else engine.pause()
+                val willPlay = togglePlayback()
                 showSeekHint(if (willPlay) "播放" else "暂停")
                 return true
             }
 
             PlayerCustomShortcutAction.ToggleDanmaku -> {
                 noteUserInteraction()
-                session = session.copy(danmaku = session.danmaku.copy(enabled = !session.danmaku.enabled))
-                this.binding.danmakuView.invalidate()
-                superChatOverlay.setEnabled(session.danmaku.enabled)
-                updateDanmakuButton()
+                if (!toggleLiveDanmaku()) return true
                 val state = if (session.danmaku.enabled) "开" else "关"
                 showShortcutHint("弹幕：$state")
                 return true
@@ -1023,8 +1284,13 @@ class LivePlayerActivity : BaseActivity() {
         val settingsAdapter =
             PlayerSettingsAdapter { item ->
                 when (item.key) {
+                    LivePlayerSettingKeys.SAVED -> showSavedRooms()
+                    LivePlayerSettingKeys.FOLLOWING -> following.open()
+                    LivePlayerSettingKeys.AUDIO_ONLY -> toggleAudioOnly()
+                    LivePlayerSettingKeys.SLEEP_TIMER -> showSleepTimerDialog()
                     LivePlayerSettingKeys.QUALITY -> showQualityDialog()
                     LivePlayerSettingKeys.LINE -> showLineDialog()
+                    LivePlayerSettingKeys.RECONNECT -> reconnect()
                     LivePlayerSettingKeys.HIGH_BITRATE -> toggleLiveHighBitrate()
                     LivePlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
                     LivePlayerSettingKeys.PLAYER_ENGINE -> showPlayerEngineDialog()
@@ -1076,6 +1342,131 @@ class LivePlayerActivity : BaseActivity() {
         updateDebugOverlay()
     }
 
+    private fun toggleLiveDanmaku(): Boolean {
+        if (audioOnly) {
+            AppToast.show(this, "纯音频模式下不显示弹幕，恢复画面后可用")
+            return false
+        }
+        session = session.copy(danmaku = session.danmaku.copy(enabled = !session.danmaku.enabled))
+        binding.danmakuView.invalidate()
+        syncLiveMessages()
+        updateDanmakuButton()
+        return true
+    }
+
+    private fun toggleAudioOnly() {
+        if (player !is ExoPlayerEngine) {
+            AppToast.show(this, "请先将播放器内核切换为 ExoPlayer")
+            return
+        }
+        if (!setAudioOnly(!audioOnly)) return
+        if (audioOnly) {
+            AppToast.showLong(this, "已关闭视频解码和弹幕，音画合并的直播流仍会下载视频数据")
+        } else {
+            AppToast.show(this, "已恢复视频")
+        }
+    }
+
+    private fun setAudioOnly(enabled: Boolean): Boolean {
+        val exo = (player as? ExoPlayerEngine)?.exoPlayer ?: return false
+        val selected = if (sourceReady && exo.playbackState == Player.STATE_READY) {
+            exo.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+        } else null
+        try {
+            val applied = playback.changeAudioOnly(enabled, selected) { disable ->
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disable)
+                    .build()
+            }
+            if (!applied) {
+                AppToast.show(this, "当前线路没有可播放的音轨")
+                return false
+            }
+        } catch (error: RuntimeException) {
+            AppLog.w("LivePlayer", "video track selection failed", error)
+            AppToast.show(this, "无法切换纯音频，请重新进入直播间")
+            return false
+        }
+        binding.danmakuView.visibility = if (enabled) View.GONE else View.VISIBLE
+        updateAudioOnlyHint()
+        updateDanmakuButton()
+        syncLiveMessages()
+        refreshSettings()
+        return true
+    }
+
+    private fun checkAudioSelection(exo: Player) {
+        if (!audioOnly || !foreground || !sourceReady || isPlayerTeardownInProgress()) return
+        val ended = exo.playbackState == Player.STATE_ENDED
+        if (!ended && exo.playbackState != Player.STATE_READY) return
+        // Empty groups are normal while replacing a source. Check again once tracks are known.
+        if (exo.currentTracks.groups.isEmpty() || exo.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return
+        if (!setAudioOnly(false)) return
+        AppToast.show(this, "当前线路不支持纯音频，已恢复视频")
+        if (ended && wantsPlayback && !playbackRequests.loading) requestPlayback()
+    }
+
+    private fun updateAudioOnlyHint() {
+        // A listening session can last hours. Keep static text off the TV once the controls hide.
+        if (!audioOnly || (!controlsVisible && wantsPlayback) || player?.playbackState == Player.STATE_BUFFERING ||
+            connectionHint.visibility == View.VISIBLE
+        ) {
+            audioOnlyHint?.visibility = View.GONE
+            return
+        }
+        val host = binding.playerView.overlayFrameLayout ?: return
+        val hint = audioOnlyHint ?: TextView(host.context).also {
+            it.gravity = Gravity.CENTER
+            it.setTextColor(0xAACCCCCCu.toInt())
+            it.setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.player_setting_item_title_text_size))
+            host.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            audioOnlyHint = it
+        }
+        hint.text = if (wantsPlayback) "纯音频 · 在播放设置中恢复画面" else "纯音频 · 已暂停"
+        hint.visibility = View.VISIBLE
+    }
+
+    private fun showSleepTimerDialog() {
+        val options = LivePlaybackControls.sleepOptions
+        AppPopup.singleChoice(
+            context = this,
+            title = "定时暂停",
+            items = options.map { it.label },
+            checkedIndex = options.indexOf(playback.timer.option).coerceAtLeast(0),
+        ) { which, _ ->
+            val option = options.getOrNull(which) ?: return@singleChoice
+            playback.timer.set(option, SystemClock.elapsedRealtime())
+            scheduleSleepTimer()
+            AppToast.show(this, if (option == SleepOption.OFF) "已取消定时暂停" else option.label)
+        }
+    }
+
+    private fun scheduleSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (!foreground || pauseIfTimerExpired()) return
+        refreshSettings()
+        if (playback.timer.option == SleepOption.OFF) return
+        sleepTimerJob = lifecycleScope.launch {
+            while (isActive && foreground && !isPlayerTeardownInProgress()) {
+                val remaining = playback.timer.remainingMs(SystemClock.elapsedRealtime())
+                delay(minOf(remaining, 60_000L))
+                if (pauseIfTimerExpired()) break
+                refreshSettings()
+            }
+        }
+    }
+
+    private fun pauseIfTimerExpired(): Boolean {
+        if (!playback.expireIfDue(SystemClock.elapsedRealtime())) return false
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        pausePlayback(discardSource = true)
+        refreshSettings()
+        AppToast.show(this, "定时结束，已暂停直播")
+        return true
+    }
+
     private fun showAudioBalanceDialog() {
         if (player !is ExoPlayerEngine) {
             AppToast.show(this, "当前播放器内核不支持音量均衡")
@@ -1108,7 +1499,7 @@ class LivePlayerActivity : BaseActivity() {
     private fun refreshSettings() {
         val prefs = BiliClient.prefs
         val p = lastPlay
-        val qn = session.targetQn.takeIf { it > 0 } ?: p?.currentQn ?: LIVE_QN_ORIGINAL
+        val qn = if (sourceReady && p != null) p.currentQn else session.targetQn.takeIf { it > 0 } ?: LIVE_QN_ORIGINAL
         val qLabel = liveQnLabel(qn, p)
         val lineLabel =
             p?.lines
@@ -1123,8 +1514,25 @@ class LivePlayerActivity : BaseActivity() {
         val balanceLabel = AudioBalanceLevel.fromPrefValue(prefs.playerAudioBalanceLevel).label
         val list =
             listOf(
+                PlayerSettingsAdapter.SettingItem(
+                    key = LivePlayerSettingKeys.SAVED,
+                    title = "本机收藏",
+                    subtitle = if (currentRoomId in savedRooms.ids) "已收藏 · 换台" else "添加或换台",
+                ),
+                PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.FOLLOWING, title = "关注换台", subtitle = "正在直播"),
+                PlayerSettingsAdapter.SettingItem(
+                    key = LivePlayerSettingKeys.AUDIO_ONLY,
+                    title = "纯音频",
+                    subtitle = if (player !is ExoPlayerEngine) "需 ExoPlayer" else if (audioOnly) "开" else "关",
+                ),
+                PlayerSettingsAdapter.SettingItem(
+                    key = LivePlayerSettingKeys.SLEEP_TIMER,
+                    title = "定时暂停",
+                    subtitle = playback.timer.status(SystemClock.elapsedRealtime()),
+                ),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.QUALITY, title = "画质", subtitle = qLabel),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.LINE, title = "线路选择", subtitle = lineLabel),
+                PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.RECONNECT, title = "重新连接", subtitle = "刷新直播地址"),
                 PlayerSettingsAdapter.SettingItem(
                     key = LivePlayerSettingKeys.HIGH_BITRATE,
                     title = "提高直播码率",
@@ -1142,16 +1550,14 @@ class LivePlayerActivity : BaseActivity() {
         session = session.copy(highBitrateEnabled = enabled, lineOrder = 1, originFailCount = 0)
         resetPlaybackRecoveryState()
         refreshSettings()
-        lifecycleScope.launch { loadAndPlay(initial = false) }
+        requestPlayback(reuseRoom = true)
     }
 
     private fun resetPlaybackRecoveryState() {
-        autoFailoverJob?.cancel()
-        autoFailoverJob = null
-        autoFailoverWindowStartAtMs = 0L
-        autoFailoverSwitchCount = 0
-        autoFailoverLastSwitchAtMs = 0L
-        autoFailoverInFlight = false
+        playbackRequests.cancel()
+        retryBudget.reset()
+        bufferingTimeoutJob?.cancel()
+        showConnectionStatus(null)
         behindLiveWindowWindowStartAtMs = 0L
         behindLiveWindowRecoverCount = 0
         behindLiveWindowLastRecoverAtMs = 0L
@@ -1170,13 +1576,9 @@ class LivePlayerActivity : BaseActivity() {
             val picked = if (which == 1) PlayerEngineKind.IjkPlayer else PlayerEngineKind.ExoPlayer
             if (picked == currentKind) return@singleChoice
             fun doSwitch() {
-                val sessionJson = session.copy(engineKind = picked).toEngineSwitchJsonString()
                 val restart =
                     Intent(this, LivePlayerActivity::class.java).apply {
-                        putExtra(EXTRA_ROOM_ID, roomId)
-                        putExtra(EXTRA_TITLE, roomTitle)
-                        putExtra(EXTRA_UNAME, roomUname)
-                        putExtra(EXTRA_ENGINE_SWITCH_SESSION_JSON, sessionJson)
+                        putExtra(EXTRA_CONTROLS, controlState(picked))
                     }
                 startActivity(restart)
                 finish()
@@ -1205,13 +1607,13 @@ class LivePlayerActivity : BaseActivity() {
         val show = nextControlsVisible || binding.settingsPanel.visibility == View.VISIBLE
         if (!show && controlsVisible) rememberOsdFocusBeforeHide()
         controlsVisible = nextControlsVisible
+        updateAudioOnlyHint()
         binding.topBar.visibility = if (show) View.VISIBLE else View.GONE
         binding.bottomBar.visibility = if (show) View.VISIBLE else View.GONE
         upQuickCard.updateUi()
         if (!show && hadControlsFocus) binding.root.requestFocus()
 
         onTouchOverlayStateChanged()
-        restartAutoHideTimer()
     }
 
     private fun restartAutoHideTimer() {
@@ -1223,6 +1625,7 @@ class LivePlayerActivity : BaseActivity() {
         autoHideJob =
             lifecycleScope.launch {
                 delay(AUTO_HIDE_MS)
+                while (PopupHost.peek(this@LivePlayerActivity)?.hasModalView() == true) delay(AUTO_HIDE_MS)
                 if (token != lastInteractionAtMs) return@launch
                 if (binding.settingsPanel.visibility == View.VISIBLE) return@launch
                 if (controlsVisible) setControlsVisible(false)
@@ -1304,6 +1707,7 @@ class LivePlayerActivity : BaseActivity() {
 
     private fun onTouchOverlayStateChanged() {
         touchController?.onControlsStateChanged()
+        restartAutoHideTimer()
     }
 
     private fun createLiveTouchHost(): PlayerTouchGestureHost {
@@ -1337,9 +1741,7 @@ class LivePlayerActivity : BaseActivity() {
             }
 
             override fun togglePlayPauseFromTouch() {
-                val engine = player ?: return
-                val willPlay = !engine.isPlaying
-                if (willPlay) engine.play() else engine.pause()
+                val willPlay = togglePlayback()
                 showSeekHint(if (willPlay) "播放" else "暂停", hold = false)
             }
 
@@ -1402,6 +1804,7 @@ class LivePlayerActivity : BaseActivity() {
     }
 
     private fun shouldSuppressPlayerError(error: Throwable): Boolean {
+        if (!foreground || !wantsPlayback || canRetryNow || (!applyingSource && (playbackRequests.loading || !sourceReady))) return true
         if (!isPlayerTeardownInProgress()) return false
         val playbackException = error as? PlaybackException
         val errorLabel = playbackException?.errorCodeName ?: (error.message ?: error::class.java.simpleName)
@@ -1417,6 +1820,7 @@ class LivePlayerActivity : BaseActivity() {
         // Limit to errors where switching CDN host (or resetting live edge) is likely to help.
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
@@ -1428,7 +1832,7 @@ class LivePlayerActivity : BaseActivity() {
     private fun tryRecoverBehindLiveWindow(error: PlaybackException): Boolean {
         if (error.errorCode != PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) return false
         if (isFinishing || isDestroyed) return false
-        if (autoFailoverInFlight) return false
+        if (playbackRequests.loading && !applyingSource) return false
 
         // BehindLiveWindowException is a timeline/window issue (not necessarily a bad url).
         // Prefer self-heal by jumping back to the default live position before we start switching lines.
@@ -1475,188 +1879,204 @@ class LivePlayerActivity : BaseActivity() {
         return u.contains('?')
     }
 
-    private fun tryAutoFailoverOnError(error: Throwable): Boolean {
-        if (isFinishing || isDestroyed) return false
-        if (autoFailoverInFlight) return false
+    private fun showConnectionStatus(message: String?, retry: Boolean = false) {
+        canRetryNow = retry
+        connectionHint.text = message
+        connectionHint.isClickable = retry
+        connectionHint.visibility = if (message == null) View.GONE else View.VISIBLE
+        updateAudioOnlyHint()
+    }
 
-        val play = lastPlay ?: return false
-        val lines = play.lines
-        if (lines.size <= 1) return false
-
-        val currentIndex = (session.lineOrder - 1).coerceIn(0, lines.lastIndex)
-
-        val signedStartIndex =
-            lines.indexOfFirst { isSignedLiveUrl(it.url) }.let { idx ->
-                if (idx < 0) lines.size else idx.coerceIn(0, lines.size)
-            }
-        val originCount = signedStartIndex
-        val signedCount = (lines.size - signedStartIndex).coerceAtLeast(0)
-        val hasOrigin = originCount > 0
-        val hasSigned = signedCount > 0
-
-        // Decide whether we should auto failover for this error:
-        // - For ExoPlayer errors, only on IO/network failures.
-        // - For other engines (Ijk), we only auto-switch while trying origin urls.
-        val shouldFailover =
-            when (error) {
-                is PlaybackException -> shouldAutoFailoverOnError(error)
-                else ->
-                    // Keep it conservative to avoid endless loops on non-network errors.
-                    hasSigned && hasOrigin && currentIndex < signedStartIndex
-            }
-        if (!shouldFailover) return false
-
-        val nowMs = SystemClock.elapsedRealtime()
-        if (autoFailoverWindowStartAtMs <= 0L || nowMs - autoFailoverWindowStartAtMs > AUTO_FAILOVER_WINDOW_MS) {
-            autoFailoverWindowStartAtMs = nowMs
-            autoFailoverSwitchCount = 0
+    private fun showConnectionFailure(reason: String) {
+        bufferingTimeoutJob?.cancel()
+        binding.playerView.keepScreenOn = false
+        resetBufferingOverlayState()
+        updatePlayPauseIcon(false)
+        val tip = if (lastPlay?.lines.orEmpty().size > 1) {
+            "按确定键重试，也可以在设置中切换线路"
+        } else {
+            "按确定键重试，或按菜单键从本机收藏换台"
         }
-        if (nowMs - autoFailoverLastSwitchAtMs < AUTO_FAILOVER_MIN_INTERVAL_MS) return false
+        showConnectionStatus("$reason\n$tip", retry = true)
+    }
 
-        // Avoid endless loops if the room is not playable (region/permission/not live).
-        val maxSwitches = (lines.size - 1).coerceIn(1, AUTO_FAILOVER_MAX_SWITCHES)
-        if (autoFailoverSwitchCount >= maxSwitches) return false
+    private fun reconnect() {
+        if (!foreground || isPlayerTeardownInProgress() || pauseIfTimerExpired()) return
+        resetPlaybackRecoveryState()
+        if (!wantsPlayback) {
+            // Explicit pause (including sleep timer) wins over changing any playback setting.
+            pausePlayback(discardSource = true)
+            AppToast.show(this, "直播已暂停，下次播放将重新连接")
+            return
+        }
+        requestPlayback()
+    }
 
-        val inSigned = currentIndex >= signedStartIndex
-        val preferSigned = session.originFailCount >= ORIGIN_FAIL_BEFORE_SIGNED
-        val phaseSigned = inSigned || !hasOrigin || (preferSigned && hasSigned)
-
-        val nextIndex =
-            if (!phaseSigned) {
-                // Origin phase: count failures; once we hit threshold (or exhaust origin), switch to signed.
-                if (originCount <= 1) {
-                    if (!hasSigned) return false
-                    signedStartIndex
-                } else {
-                val nextOriginIndex = currentIndex + 1
-                val reachEnd = nextOriginIndex >= originCount
-                val switchToSigned =
-                    hasSigned &&
-                        (session.originFailCount + 1 >= ORIGIN_FAIL_BEFORE_SIGNED || reachEnd)
-                when {
-                    switchToSigned -> signedStartIndex
-                    nextOriginIndex in 0 until originCount -> nextOriginIndex
-                    else -> 0
-                }
-                }
-            } else {
-                // Signed phase: only rotate inside signed urls.
-                if (!hasSigned) return false
-                if (currentIndex < signedStartIndex) {
-                    signedStartIndex
-                } else {
-                    if (signedCount <= 1) return false
-                    val nextSignedIndex = currentIndex + 1
-                    if (nextSignedIndex < lines.size) nextSignedIndex else signedStartIndex
-                }
+    private fun watchBuffering(state: Int) {
+        bufferingTimeoutJob?.cancel()
+        if (state != Player.STATE_BUFFERING || !foreground || !wantsPlayback) return
+        bufferingTimeoutJob = lifecycleScope.launch {
+            delay(20_000L)
+            val engine = player ?: return@launch
+            if (!foreground || !wantsPlayback || !sourceReady || playbackRequests.loading ||
+                engine.playbackState != Player.STATE_BUFFERING || !engine.playWhenReady ||
+                isPlayerTeardownInProgress() || pauseIfTimerExpired()
+            ) return@launch
+            if (!scheduleReconnect(rotateLine = true)) {
+                sourceReady = false
+                engine.stop()
+                disconnectMessages()
+                showConnectionFailure("直播缓冲超时")
             }
-        if (nextIndex == currentIndex) return false
+        }
+    }
 
-        val fromOrder = lines[currentIndex].order
-        val toOrder = lines[nextIndex].order
-        val errorLabel =
-            when (error) {
-                is PlaybackException -> error.errorCodeName
-                else -> error::class.java.simpleName
-            }
-        AppLog.w("LivePlayer", "autoFailover error=$errorLabel line=$fromOrder -> $toOrder")
-
-        autoFailoverSwitchCount += 1
-        autoFailoverLastSwitchAtMs = nowMs
-        autoFailoverInFlight = true
-        autoFailoverJob?.cancel()
-
-        // Stop current load attempts to avoid duplicate error callbacks while we are switching.
-        runCatching { player?.stop() }
-
-        session =
-            if (!phaseSigned) {
-                val nextFail = (session.originFailCount + 1).coerceAtLeast(0)
-                val switchedToSigned = nextIndex >= signedStartIndex && hasSigned
-                session.copy(
-                    lineOrder = nextIndex + 1,
-                    originFailCount = if (switchedToSigned) ORIGIN_FAIL_BEFORE_SIGNED else nextFail,
-                )
-            } else {
-                session.copy(lineOrder = nextIndex + 1)
-            }
+    private fun scheduleReconnect(rotateLine: Boolean): Boolean {
+        if (!foreground || !wantsPlayback || isPlayerTeardownInProgress()) return false
+        val seconds = retryBudget.nextDelaySeconds(SystemClock.elapsedRealtime()) ?: return false
+        val lines = lastPlay?.lines.orEmpty()
+        val current = session.lineOrder - 1
+        val next = if (rotateLine) {
+            nextLiveLineIndex(lines, current, preferSigned = session.originFailCount + 1 >= ORIGIN_FAIL_BEFORE_SIGNED)
+        } else null
+        if (next != null) {
+            session = session.copy(
+                lineOrder = lines[next].order,
+                originFailCount = if (isSignedLiveUrl(lines[next].url)) ORIGIN_FAIL_BEFORE_SIGNED else session.originFailCount + 1,
+            )
+        }
+        val action = if (next != null) "切到线路 ${lines[next].order}" else "重新连接"
+        AppLog.w("LivePlayer", "reconnect delay=${seconds}s line=${session.lineOrder}")
+        sourceReady = false
+        bufferingTimeoutJob?.cancel()
+        disconnectMessages()
+        resetBufferingOverlayState()
         refreshSettings()
-        AppToast.show(this, "线路 $fromOrder 失败，尝试线路 $toOrder")
-
-        autoFailoverJob =
-            lifecycleScope.launch {
-                try {
-                    loadAndPlay(initial = false)
-                } finally {
-                    autoFailoverInFlight = false
-                }
-            }
+        // Reuse the same cancellation owner for the countdown and the request. Pause, Home,
+        // changing rooms and a manual retry all invalidate the old work synchronously.
+        playbackRequests.retryAfter(
+            scope = lifecycleScope,
+            seconds = seconds,
+            allowed = { foreground && wantsPlayback && !isPlayerTeardownInProgress() },
+            onTick = { remaining ->
+                showConnectionStatus("连接中断 · ${remaining} 秒后$action\n按确定键立即重试", retry = true)
+            },
+        ) {
+            // Refresh expired addresses when wrapping around the list or retrying a single line.
+            requestPlayback(reuseLines = next != null && next > current)
+        }
+        player?.stop()
+        updatePlayPauseIcon(false)
         return true
     }
 
-    private suspend fun loadAndPlay(initial: Boolean) {
+    private fun requestPlayback(reuseLines: Boolean = false, reuseRoom: Boolean = false) {
+        if (!foreground || isPlayerTeardownInProgress() || pauseIfTimerExpired()) return
+        if (!wantsPlayback) {
+            pausePlayback(discardSource = true)
+            refreshSettings()
+            return
+        }
+        binding.playerView.keepScreenOn = true
+        val now = SystemClock.elapsedRealtime()
+        val cached = catalog?.takeIf {
+            reuseLines && it.canReuse(realRoomId, session.targetQn, session.highBitrateEnabled, now)
+        }
+        val skipRoomInfo = reuseRoom && realRoomId > 0 && roomInfoAtMs?.let { now - it in 0L until 60_000L } == true
+        showConnectionStatus(if (cached != null) null else if (sourceReady) "正在切换直播流…" else "正在连接直播…")
+        playbackRequests.launchLatest(lifecycleScope) { isCurrent ->
+            loadAndPlay(cached, skipRoomInfo, isCurrent)
+        }
+    }
+
+    private suspend fun loadAndPlay(cached: LiveLineCatalog?, skipRoomInfo: Boolean, isCurrent: () -> Boolean) {
         val engine = player ?: return
         try {
-            val info = BiliApi.liveRoomInfo(roomId)
-            realRoomId = info.roomId
-            lastLiveStatus = info.liveStatus
-            updateLiveUpQuickCardOwner(info)
-
-            val title = info.title.ifBlank { roomTitle }
-            binding.tvTitle.text =
-                buildString {
-                    append(title.ifBlank { "直播间 $realRoomId" })
-                    if (roomUname.isNotBlank()) append(" · ").append(roomUname)
+            if (cached == null && !skipRoomInfo) {
+                val info = BiliApi.liveRoomInfo(roomId)
+                if (!isCurrent()) return
+                roomInfoAtMs = SystemClock.elapsedRealtime()
+                realRoomId = info.roomId
+                lastLiveStatus = info.liveStatus
+                updateLiveUpQuickCardOwner(info)
+                roomTitle = info.title.ifBlank { roomTitle }
+                if (roomId in savedRooms.ids || realRoomId in savedRooms.ids) {
+                    roomStore.edit { it.resolve(roomId, localRoom()) }
+                    savedRooms = roomStore.read()
+                    refreshSettings()
                 }
-
-            val qn = session.targetQn.takeIf { it > 0 } ?: 150
-            val play = BiliApi.livePlayUrl(realRoomId, qn, highBitrateEnabled = session.highBitrateEnabled)
-            lastPlay = play
-            if (play.lines.isNotEmpty()) {
-                // If saved lineOrder becomes out of range (API may return fewer lines), fall back to line 1.
-                val safeLineOrder = session.lineOrder.takeIf { it in 1..play.lines.size } ?: 1
-                if (safeLineOrder != session.lineOrder) session = session.copy(lineOrder = safeLineOrder)
-                if (session.originFailCount >= ORIGIN_FAIL_BEFORE_SIGNED) {
-                    val signedStartIndex =
-                        play.lines.indexOfFirst { isSignedLiveUrl(it.url) }.let { idx ->
-                            if (idx < 0) play.lines.size else idx.coerceIn(0, play.lines.size)
-                        }
-                    val signedStartOrder = signedStartIndex + 1
-                    // Keep current signed selection when possible; otherwise jump to the first signed url.
-                    if (signedStartIndex in play.lines.indices && session.lineOrder < signedStartOrder) {
-                        session = session.copy(lineOrder = signedStartOrder)
-                    }
-                }
+                updateRoomTitle()
             }
-            refreshSettings()
 
-            val pickedLine =
-                play.lines.getOrNull((session.lineOrder - 1).coerceAtLeast(0))
-                    ?: play.lines.firstOrNull()
-            if (pickedLine == null) error("No playable live url")
-
+            val qn = session.targetQn.takeIf { it > 0 } ?: LIVE_QN_ORIGINAL
+            val play = cached?.play ?: BiliApi.livePlayUrl(realRoomId, qn, highBitrateEnabled = session.highBitrateEnabled)
+            if (!isCurrent() || pauseIfTimerExpired()) return
+            if (play.lines.isEmpty()) throw NoLiveLines()
+            val order = session.lineOrder.takeIf { it in 1..play.lines.size } ?: 1
+            val firstSigned = play.lines.indexOfFirst { isSignedLiveUrl(it.url) }
+            val preferSigned = session.originFailCount >= ORIGIN_FAIL_BEFORE_SIGNED
+            val index = if (preferSigned && firstSigned >= order) firstSigned else order - 1
+            val pickedLine = play.lines[index]
+            session = session.copy(lineOrder = pickedLine.order)
+            catalog = cached ?: LiveLineCatalog(realRoomId, qn, session.highBitrateEnabled, SystemClock.elapsedRealtime(), play)
+            showConnectionStatus(null)
             debug.reset()
             debug.cdnHost = runCatching { Uri.parse(pickedLine.url).host?.lowercase(Locale.US) }.getOrNull()
             liveHlsDebugInfo = null
-            engine.setSource(PlaybackSource.Live(url = pickedLine.url))
-            engine.prepare()
-            engine.playWhenReady = true
-            reportLiveRoomEntry(realRoomId)
-
-            if (initial) {
-                connectDanmaku()
-                startTemporarySuperChatPreview()
-                loadInitialSuperChats(realRoomId)
+            sourceReady = false
+            applyingSource = true
+            try {
+                engine.setSource(PlaybackSource.Live(url = pickedLine.url))
+                if (!isCurrent()) return // Ijk can report failures synchronously.
+                engine.prepare()
+                if (!isCurrent()) return
+                sourceReady = true
+                engine.playWhenReady = wantsPlayback && transientPlaybackResumeRequested == null
+                if (!isCurrent()) return
+            } finally {
+                applyingSource = false
             }
+            appliedStream = session
+            watchBuffering(engine.playbackState)
+            refreshSettings()
+            reportLiveRoomEntry(realRoomId)
+            syncLiveMessages()
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            resetBufferingOverlayState()
+            if (!isCurrent()) return
             AppLog.e("LivePlayer", "loadAndPlay failed", t)
-            val e = t as? BiliApiException
-            val msg = e?.let { "B 站返回：${it.apiCode} / ${it.apiMessage}" } ?: (t.message ?: "未知错误")
-            AppToast.showLong(this, msg)
+            val previous = appliedStream
+            if (previous != null && sourceReady &&
+                (engine.playbackState == Player.STATE_READY || engine.playbackState == Player.STATE_BUFFERING)
+            ) {
+                // The old source is still intact if the replacement API request failed.
+                session = session.copy(
+                    targetQn = previous.targetQn,
+                    highBitrateEnabled = previous.highBitrateEnabled,
+                    lineOrder = previous.lineOrder,
+                    originFailCount = previous.originFailCount,
+                )
+                showConnectionStatus(null)
+                watchBuffering(engine.playbackState)
+                refreshSettings()
+                AppToast.show(this, "切换失败，已保留当前画质和线路")
+                return
+            }
+            sourceReady = false
+            disconnectMessages()
+            if (isTransientLiveRequestFailure(t) && scheduleReconnect(rotateLine = false)) return
+            engine.stop()
+            val message = when (t) {
+                is BiliApiException -> "B 站返回：${t.apiCode} / ${t.apiMessage.take(60)}"
+                is IOException -> "无法连接直播服务"
+                is NoLiveLines -> if (lastLiveStatus == 1) "未找到可用的直播线路" else "直播间暂未开播"
+                else -> "直播加载失败"
+            }
+            showConnectionFailure(message)
         }
     }
+
+    private class NoLiveLines : IllegalStateException("No playable live stream")
 
     private fun recordBufferingTransferBytes(bytes: Long) {
         bufferingOverlayController.recordTransferBytes(bytes)
@@ -1670,48 +2090,65 @@ class LivePlayerActivity : BaseActivity() {
         bufferingOverlayController.onBufferingStarted(resetSpeedSample = resetSpeedSample)
     }
 
-    private fun connectDanmaku() {
+    private fun disconnectMessages() {
+        messageGeneration++
+        messageJob?.cancel()
+        messageJob = null
+        superChatLoadJob?.cancel()
+        superChatLoadJob = null
+        if (::superChatOverlay.isInitialized) superChatOverlay.setEnabled(false)
+        if (messageClient != null && ::binding.isInitialized && binding.danmakuView.isAttachedToWindow) {
+            binding.danmakuView.setDanmakus(emptyList())
+        }
         messageClient?.close()
         messageClient = null
+    }
+
+    private fun syncLiveMessages() {
+        if (audioOnly || !session.danmaku.enabled || !foreground || !wantsPlayback || !sourceReady ||
+            player?.playbackState == Player.STATE_ENDED || isPlayerTeardownInProgress()
+        ) {
+            disconnectMessages()
+            return
+        }
+        if (messageClient != null) return
         val rid = realRoomId.takeIf { it > 0 } ?: return
+        val generation = ++messageGeneration
+        val profile = PerformanceProfile.current(this)
+        val batches = LiveDanmakuBatches(profile.liveBatchMs, BiliClient.prefs.danmakuMergeEnabled)
+        superChatOverlay.setEnabled(true)
+        startTemporarySuperChatPreview()
+        loadInitialSuperChats(rid)
         AppLog.i("LiveDanmaku", "connect room=$rid")
 
-        messageClient =
+        val client =
             LiveMessageClient(
                 roomId = rid,
-                onDanmaku = { ev ->
-                    runOnUiThread(
-                        Runnable {
-                            appendLiveDanmakuEvent(ev)
-                        },
-                    )
-                },
+                onDanmaku = batches::offer,
                 onSuperChat = { ev ->
-                    runOnUiThread(
-                        Runnable {
-                            superChatOverlay.submit(ev)
-                        },
-                    )
+                    runOnUiThread { if (generation == messageGeneration) superChatOverlay.submit(ev) }
                 },
                 onSuperChatDelete = { ids ->
-                    runOnUiThread(
-                        Runnable {
-                            superChatOverlay.delete(ids)
-                        },
-                    )
+                    runOnUiThread { if (generation == messageGeneration) superChatOverlay.delete(ids) }
                 },
-                onStatus = { msg ->
-                    runOnUiThread(
-                        Runnable {
-                            AppLog.d("LiveWs", msg)
-                        },
-                    )
-                },
+                onStatus = { msg -> AppLog.d("LiveWs", msg) },
             )
-
-        lifecycleScope.launch {
-            runCatching { messageClient?.connect() }
-                .onFailure { AppLog.w("LiveWs", "connect failed", it) }
+        messageClient = client
+        messageJob = lifecycleScope.launch {
+            try {
+                client.connect()
+                batches.consume(::liveDanmakuAppendTimeMs) { items ->
+                    if (generation == messageGeneration && player?.isPlaying == true) {
+                        binding.danmakuView.appendDanmakus(items, maxItems = profile.liveHistory, alreadySorted = true)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (messageClient === client) messageClient = null
+                client.close()
+                AppLog.w("LiveWs", "connect failed", error)
+            }
         }
     }
 
@@ -1730,25 +2167,8 @@ class LivePlayerActivity : BaseActivity() {
         return safeMs
     }
 
-    private fun appendLiveDanmakuEvent(ev: LiveMessageClient.LiveDanmakuEvent) {
-        if (!session.danmaku.enabled) return
-        if (player == null) return
-        val timeMs = liveDanmakuAppendTimeMs()
-
-        val d =
-            Danmaku(
-                timeMs = timeMs,
-                mode = 1,
-                text = ev.text,
-                color = ev.color,
-                fontSize = 25,
-                weight = 0,
-                attr = 0,
-            )
-        binding.danmakuView.appendDanmakus(listOf(d), maxItems = 2000, alreadySorted = true)
-    }
-
     private fun loadInitialSuperChats(roomId: Long) {
+        val generation = messageGeneration
         superChatLoadJob?.cancel()
         superChatLoadJob =
             lifecycleScope.launch {
@@ -1756,6 +2176,7 @@ class LivePlayerActivity : BaseActivity() {
                     val items =
                         BiliApi.liveSuperChats(roomId)
                             .sortedBy { it.startTimeSeconds ?: Long.MAX_VALUE }
+                    if (generation != messageGeneration) return@launch
                     items.forEach(superChatOverlay::submit)
                     AppLog.i("LiveSuperChat", "initial room=$roomId count=${items.size}")
                 } catch (t: Throwable) {
@@ -1860,14 +2281,14 @@ class LivePlayerActivity : BaseActivity() {
             AppToast.show(this, "暂无可用画质")
             return
         }
-        val available = play.acceptQn.ifEmpty { play.qnDesc.keys.sortedDescending() }.distinct()
+        val available = (play.acceptQn.ifEmpty { play.qnDesc.keys.toList() } + play.currentQn).filter { it > 0 }.distinct()
         if (available.isEmpty()) {
             AppToast.show(this, "暂无可用画质")
             return
         }
         val optionsAvailable = available.sortedWith(compareBy({ it != LIVE_QN_ORIGINAL }, { -it }))
         val options = optionsAvailable.map { q -> liveQnLabel(q, play) }
-        val current = session.targetQn.takeIf { it > 0 } ?: play.currentQn
+        val current = if (sourceReady) play.currentQn else session.targetQn
         val checked =
             optionsAvailable.indexOf(current).takeIf { it >= 0 }
                 ?: optionsAvailable.indexOf(LIVE_QN_ORIGINAL).takeIf { it >= 0 }
@@ -1879,10 +2300,17 @@ class LivePlayerActivity : BaseActivity() {
             checkedIndex = checked,
         ) { which, _ ->
             val picked = optionsAvailable.getOrNull(which) ?: return@singleChoice
+            if (lastPlay !== play) {
+                AppToast.show(this, "直播线路已更新，请重新选择画质")
+                return@singleChoice
+            }
+            if (sourceReady && !playbackRequests.loading && !canRetryNow &&
+                picked == play.currentQn && picked == session.targetQn
+            ) return@singleChoice
             session = session.copy(targetQn = picked, lineOrder = 1, originFailCount = 0)
             resetPlaybackRecoveryState()
             refreshSettings()
-            lifecycleScope.launch { loadAndPlay(initial = false) }
+            requestPlayback(reuseRoom = true)
         }
     }
 
@@ -1896,7 +2324,14 @@ class LivePlayerActivity : BaseActivity() {
             AppToast.show(this, "暂无可用线路")
             return
         }
-        val options = lines.map { "线路 ${it.order}" }
+        val options = lines.map {
+            val format = when (it.url.substringBefore('?').substringAfterLast('.').lowercase(Locale.US)) {
+                "m3u8" -> " · HLS"
+                "flv" -> " · FLV"
+                else -> ""
+            }
+            "线路 ${it.order}$format"
+        }
         val checked = (session.lineOrder - 1).coerceIn(0, lines.size - 1)
         AppPopup.singleChoice(
             context = this,
@@ -1905,6 +2340,13 @@ class LivePlayerActivity : BaseActivity() {
             checkedIndex = checked,
         ) { which, _ ->
             val picked = lines.getOrNull(which) ?: return@singleChoice
+            if (lastPlay !== play) {
+                AppToast.show(this, "直播线路已更新，请重新选择")
+                return@singleChoice
+            }
+            if (sourceReady && !playbackRequests.loading && !canRetryNow && picked.order == session.lineOrder) {
+                return@singleChoice
+            }
             session =
                 if (isSignedLiveUrl(picked.url)) {
                     session.copy(lineOrder = picked.order)
@@ -1914,7 +2356,7 @@ class LivePlayerActivity : BaseActivity() {
                 }
             resetPlaybackRecoveryState()
             refreshSettings()
-            lifecycleScope.launch { loadAndPlay(initial = false) }
+            requestPlayback(reuseLines = true, reuseRoom = true)
         }
     }
 
@@ -1925,7 +2367,8 @@ class LivePlayerActivity : BaseActivity() {
 
     private fun updateDanmakuButton() {
         binding.btnDanmaku.imageTintList = null
-        binding.btnDanmaku.isSelected = session.danmaku.enabled
+        binding.btnDanmaku.isSelected = !audioOnly && session.danmaku.enabled
+        binding.btnDanmaku.alpha = if (audioOnly) 0.5f else 1f
     }
 
     private fun updateDebugOverlay() {
@@ -1975,8 +2418,13 @@ class LivePlayerActivity : BaseActivity() {
             append(" spd=").append(String.format(Locale.US, "%.2f", exo.playbackParameters.speed))
             append('\n')
 
-            append("res=").append(buildDebugResolutionText(exo, trackFormat))
-            append(" fps=").append(formatDebugFps(debug.renderFps) ?: formatDebugFps(debug.videoInputFps ?: trackFormat?.frameRate) ?: "-")
+            if (audioOnly) {
+                append("audioOnly audio=").append(exo.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO))
+                append(" video=").append(exo.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
+            } else {
+                append("res=").append(buildDebugResolutionText(exo, trackFormat))
+                append(" fps=").append(formatDebugFps(debug.renderFps) ?: formatDebugFps(debug.videoInputFps ?: trackFormat?.frameRate) ?: "-")
+            }
             append(" br=").append(formatBitrateKbps(brBps))
             appendCdnHostLine(this)
 
@@ -1985,9 +2433,11 @@ class LivePlayerActivity : BaseActivity() {
                 append('\n')
             }
 
-            append("decoder=").append(shortenDebugValue(debug.videoDecoderName ?: "-", maxChars = 64))
-            append(" drop=").append(debug.droppedFramesTotal)
-            append(" rebuffer=").append(debug.rebufferCount)
+            if (!audioOnly) {
+                append("decoder=").append(shortenDebugValue(debug.videoDecoderName ?: "-", maxChars = 64))
+                append(" drop=").append(debug.droppedFramesTotal).append(' ')
+            }
+            append("rebuffer=").append(debug.rebufferCount)
             append('\n')
 
             appendLiveHlsDebug(this)
@@ -2124,6 +2574,7 @@ class LivePlayerActivity : BaseActivity() {
     }
 
     private fun reportLiveRoomEntry(roomId: Long) {
+        if (BiliClient.prefs.privateViewing) return
         if (roomId <= 0L || lastLiveStatus != 1) return
         if (liveEntryReportedRoomId == roomId) return
         liveEntryReportedRoomId = roomId
@@ -2339,6 +2790,11 @@ class LivePlayerActivity : BaseActivity() {
         const val EXTRA_UNAME = "uname"
 
         private const val EXTRA_ENGINE_SWITCH_SESSION_JSON = "engine_switch_session_json"
+        private const val EXTRA_CONTROLS = "live_controls"
+        private const val STATE_PLAY = "play"
+        private const val STATE_AUDIO_ONLY = "audio_only"
+        private const val STATE_TIMER_MINUTES = "timer_minutes"
+        private const val STATE_TIMER_DEADLINE = "timer_deadline"
         private const val LIVE_QN_ORIGINAL = 10_000
 
         private const val AUTO_HIDE_MS = 4_000L
@@ -2348,10 +2804,7 @@ class LivePlayerActivity : BaseActivity() {
         private const val TEMPORARY_SUPER_CHAT_DURATION_SECONDS = 5L
         private const val TEMPORARY_SUPER_CHAT_EXPIRY_SECONDS = 5 * 60L
         private const val BACK_DOUBLE_PRESS_WINDOW_MS = 2_500L
-        private const val AUTO_FAILOVER_WINDOW_MS = 12_000L
-        private const val AUTO_FAILOVER_MIN_INTERVAL_MS = 1_200L
-        private const val AUTO_FAILOVER_MAX_SWITCHES = 6
-        private const val ORIGIN_FAIL_BEFORE_SIGNED = 5
+        private const val ORIGIN_FAIL_BEFORE_SIGNED = 2
         private const val BEHIND_LIVE_WINDOW_RECOVER_WINDOW_MS = 15_000L
         private const val BEHIND_LIVE_WINDOW_RECOVER_MIN_INTERVAL_MS = 1_200L
         private const val BEHIND_LIVE_WINDOW_MAX_RECOVERS = 2

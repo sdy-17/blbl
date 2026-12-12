@@ -3,60 +3,99 @@ package blbl.cat3399.core.update
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import blbl.cat3399.BuildConfig
 import blbl.cat3399.core.net.BiliClient
-import blbl.cat3399.core.net.await
+import blbl.cat3399.core.net.awaitBody
 import blbl.cat3399.core.net.ipv4OnlyDns
-import kotlinx.coroutines.CancellationException
+import blbl.cat3399.core.net.readLimited
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 object ApkUpdater {
-    private const val DEBUG_APK_URL = "https://cat3399.top/blbl/blbl-latest-debug.apk"
-    private const val RELEASE_APK_URL = "https://cat3399.top/blbl/blbl-latest-release.apk"
-    private const val CHANGELOG_URL = "https://cat3399.top/blbl/CHANGELOG.md"
-    val TEST_APK_URL: String
-        get() = if (BuildConfig.DEBUG) DEBUG_APK_URL else RELEASE_APK_URL
-    val TEST_CHANGELOG_URL: String
-        get() = CHANGELOG_URL
-
+    private const val PACKAGE = "io.github.sdy17.bilideck"
+    private const val SERVER = "https://tv.donghub.top"
+    private const val ROOT = "/public/apps/bilideck"
+    private const val APK_PATH = "$ROOT/latest.apk"
+    private const val MAX_BYTES = 110L * 1024L * 1024L
     private const val COOLDOWN_MS = 5_000L
+    private val keyPattern = Regex("[0-9a-f]{32}")
+    private val digestPattern = Regex("[0-9a-fA-F]{64}")
+    private val namePattern = Regex("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+
+    class NoPublishedReleaseException : IllegalStateException()
+    class InvalidUpdateKeyException : IllegalStateException()
+    class UnverifiedUpdateException : IllegalStateException()
+
+    val enabled: Boolean
+        get() = canSelfUpdate(BuildConfig.BUILD_TYPE, BuildConfig.DEBUG, BuildConfig.APPLICATION_ID)
+
+    val hasUpdateKey: Boolean
+        get() = enabled && keyPattern.matches(BuildConfig.APP_UPDATE_KEY)
+
+    internal fun canSelfUpdate(type: String, debug: Boolean, appId: String) =
+        type == "release" && !debug && appId == PACKAGE
 
     @Volatile
     private var lastStartedAtMs: Long = 0L
 
-    private val okHttpLazy: Lazy<OkHttpClient> =
-        lazy {
-            OkHttpClient.Builder()
-                .dns(ipv4OnlyDns { BiliClient.prefs.ipv4OnlyEnabled })
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(60, TimeUnit.SECONDS)
-                .build()
+    // A separate client has no account cookies, request logger or shared signing interceptor.
+    // Do not let OkHttp forward the private header, even to a redirect on the same host.
+    internal val client by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(ipv4OnlyDns { BiliClient.prefs.ipv4OnlyEnabled })
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun evictConnections() = client.connectionPool.evictAll()
+
+    internal fun request(apk: Boolean, key: String): Request {
+        if (!keyPattern.matches(key)) throw InvalidUpdateKeyException()
+        val path = if (apk) APK_PATH else "$ROOT/latest.json"
+        return Request.Builder()
+            .url("$SERVER$path")
+            .header("Cache-Control", "no-store")
+            .header("Accept-Encoding", "identity")
+            .header("X-App-Update-Key", key)
+            .build()
+    }
+
+    internal fun checkStatus(code: Int) {
+        when (code) {
+            200 -> Unit
+            401, 403 -> throw InvalidUpdateKeyException()
+            404 -> throw NoPublishedReleaseException()
+            in 300..399 -> throw UnverifiedUpdateException()
+            else -> throw IOException("Update service HTTP $code")
         }
-
-    private val okHttp: OkHttpClient
-        get() = okHttpLazy.value
-
-    fun evictConnections() {
-        if (okHttpLazy.isInitialized()) okHttp.connectionPool.evictAll()
     }
 
     sealed class Progress {
+        data object Verifying : Progress()
+
         data object Connecting : Progress()
 
         data class Downloading(
@@ -85,9 +124,13 @@ object ApkUpdater {
         val versionName: String,
         val changelog: String,
         val versions: List<RemoteUpdate> = emptyList(),
+        val versionCode: Int = 0,
+        val size: Long = 0L,
+        val sha256: String = "",
     ) {
         val displayChangelog: String
             get() = changelog.ifBlank { "暂无更新日志" }
+        val sizeText: String get() = formatBytes(size)
     }
 
     fun markStarted(nowMs: Long = System.currentTimeMillis()) {
@@ -100,46 +143,223 @@ object ApkUpdater {
         return left.coerceAtLeast(0)
     }
 
-    suspend fun fetchLatestUpdate(
-        url: String = TEST_CHANGELOG_URL,
-    ): RemoteUpdate {
-        return withContext(Dispatchers.IO) {
-            var lastError: Throwable? = null
-            val maxAttempts = 3
-            for (attempt in 1..maxAttempts) {
+    suspend fun fetchLatestUpdate(): RemoteUpdate {
+        check(enabled)
+        val req = request(apk = false, key = BuildConfig.APP_UPDATE_KEY)
+        return client.newCall(req).awaitBody { response ->
+            checkStatus(response.code)
+            val bytes = response.body?.readLimited(256 * 1024) ?: throw UnverifiedUpdateException()
+            parseMetadata(bytes.toString(Charsets.UTF_8))
+        }
+    }
+
+    private fun JSONObject.integer(name: String): Long = when (val value = opt(name)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> throw UnverifiedUpdateException()
+    }
+
+    internal fun parseMetadata(text: String): RemoteUpdate {
+        val json = try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            throw UnverifiedUpdateException()
+        }
+        val code = json.integer("versionCode")
+        val size = json.integer("size")
+        val name = json.opt("versionName") as? String ?: throw UnverifiedUpdateException()
+        val digest = json.opt("sha256") as? String ?: throw UnverifiedUpdateException()
+        if (json.opt("appId") != "bilideck" || json.opt("packageName") != PACKAGE ||
+            json.opt("downloadPath") != APK_PATH || code !in 1L..2_100_000_000L ||
+            !namePattern.matches(name) || size !in 1L..MAX_BYTES || !digestPattern.matches(digest)
+        ) throw UnverifiedUpdateException()
+        return RemoteUpdate(
+            versionName = name,
+            versionCode = code.toInt(),
+            size = size,
+            sha256 = digest.lowercase(Locale.ROOT),
+            changelog = (json.opt("notes") as? String)?.trim()?.take(16_384).orEmpty(),
+        )
+    }
+
+    fun isRemoteNewer(update: RemoteUpdate, currentCode: Int = BuildConfig.VERSION_CODE): Boolean =
+        update.versionCode > currentCode
+
+    internal data class PackageIdentity(
+        val packageName: String,
+        val versionName: String?,
+        val versionCode: Long,
+        val signers: Set<String>,
+        val debuggable: Boolean,
+    )
+
+    internal fun verifyIdentity(installed: PackageIdentity, apk: PackageIdentity, update: RemoteUpdate) {
+        if (installed.packageName != PACKAGE || apk.packageName != PACKAGE ||
+            apk.versionCode != update.versionCode.toLong() || apk.versionCode <= installed.versionCode ||
+            apk.versionName != update.versionName || installed.debuggable || apk.debuggable ||
+            installed.signers.isEmpty() || installed.signers != apk.signers
+        ) throw UnverifiedUpdateException()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun PackageInfo.identity(): PackageIdentity {
+        val certificates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            signingInfo?.apkContentsSigners
+        } else signatures
+        val flags = applicationInfo?.flags ?: throw UnverifiedUpdateException()
+        return PackageIdentity(
+            packageName, versionName, PackageInfoCompat.getLongVersionCode(this),
+            certificates.orEmpty().mapTo(hashSetOf()) { sha256().digest(it.toByteArray()).hex() },
+            flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+        )
+    }
+
+    // API 21–27 only expose GET_SIGNATURES. Compare all current signers on both paths.
+    @SuppressLint("PackageManagerGetSignatures")
+    @Suppress("DEPRECATION")
+    private fun verifyArchive(context: Context, file: File, update: RemoteUpdate) {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else PackageManager.GET_SIGNATURES
+        val manager = context.packageManager
+        val installed = manager.getPackageInfo(context.packageName, flags)
+        val apk = manager.getPackageArchiveInfo(file.absolutePath, flags) ?: throw UnverifiedUpdateException()
+        verifyIdentity(installed.identity(), apk.identity(), update)
+    }
+
+    private fun sha256() = MessageDigest.getInstance("SHA-256")
+    private fun ByteArray.hex(): String = joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+
+    internal fun copyVerified(
+        input: InputStream,
+        output: OutputStream,
+        update: RemoteUpdate,
+        onProgress: (Progress.Downloading) -> Unit,
+    ) {
+        if (update.size !in 1L..MAX_BYTES || !digestPattern.matches(update.sha256)) throw UnverifiedUpdateException()
+        val digest = sha256()
+        val buffer = ByteArray(64 * 1024)
+        var downloaded = 0L
+        var lastEmit = 0L
+        var windowStart = System.nanoTime()
+        var windowBytes = 0L
+        var bytesPerSecond = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count == -1) break
+            downloaded += count
+            if (downloaded > update.size) throw UnverifiedUpdateException()
+            digest.update(buffer, 0, count)
+            output.write(buffer, 0, count)
+            val now = System.nanoTime()
+            windowBytes += count
+            if (now - windowStart >= 1_000_000_000L) {
+                bytesPerSecond = windowBytes * 1_000_000_000L / (now - windowStart)
+                windowBytes = 0L
+                windowStart = now
+            }
+            if (now - lastEmit >= 200_000_000L || downloaded == update.size) {
+                lastEmit = now
+                onProgress(Progress.Downloading(downloaded, update.size, bytesPerSecond))
+            }
+        }
+        if (downloaded != update.size || !digest.digest().hex().equals(update.sha256, ignoreCase = true)) {
+            throw UnverifiedUpdateException()
+        }
+    }
+
+    // Cancellation or a denied installer prompt must not cost another download.
+    // A cache hit still needs the same digest and package checks as a fresh file.
+    internal suspend fun matchesCachedBytes(file: File, update: RemoteUpdate): Boolean {
+        if (!file.isFile || file.length() != update.size) return false
+        val caller = kotlin.coroutines.coroutineContext
+        val discard = object : OutputStream() {
+            override fun write(b: Int) = caller.ensureActive()
+            override fun write(b: ByteArray, off: Int, len: Int) = caller.ensureActive()
+        }
+        return try {
+            caller.ensureActive()
+            file.inputStream().use { copyVerified(it, discard, update) {} }
+            true
+        } catch (_: UnverifiedUpdateException) {
+            false
+        } catch (_: IOException) {
+            false // The system can evict cache entries during a read.
+        }
+    }
+
+    internal class VerifiedApk internal constructor(val file: File)
+
+    internal suspend fun downloadApkToCache(
+        context: Context,
+        update: RemoteUpdate,
+        onProgress: (Progress) -> Unit,
+    ): VerifiedApk = withContext(Dispatchers.IO) {
+        check(enabled)
+        if (!isRemoteNewer(update)) throw UnverifiedUpdateException()
+        val req = request(apk = true, key = BuildConfig.APP_UPDATE_KEY)
+        val dir = File(context.cacheDir, "test_update").apply { mkdirs() }
+        val target = File(dir, "update.apk")
+        if (target.isFile) {
+            onProgress(Progress.Verifying)
+            if (matchesCachedBytes(target, update)) {
                 ensureActive()
-                try {
-                    return@withContext fetchLatestUpdateOnce(url)
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    lastError = t
-                    val shouldRetry =
-                        attempt < maxAttempts &&
-                            (t is IOException || t.message?.startsWith("HTTP ") == true)
-                    if (!shouldRetry) throw t
-                    delay(400L * attempt)
+                verifyArchive(context, target, update)
+                ensureActive()
+                return@withContext VerifiedApk(target)
+            }
+            ensureActive()
+            target.delete()
+        }
+        // PackageManager must see an APK extension. Publish the completed file only after validation.
+        val part = File.createTempFile("bilideck-", ".apk", dir)
+        try {
+            onProgress(Progress.Connecting)
+            client.newCall(req).awaitBody { response ->
+                checkStatus(response.code)
+                val body = response.body ?: throw UnverifiedUpdateException()
+                val length = body.contentLength()
+                if (length >= 0 && length != update.size) throw UnverifiedUpdateException()
+                FileOutputStream(part).use { output ->
+                    copyVerified(body.byteStream(), output, update, onProgress)
+                    output.fd.sync()
                 }
             }
-            throw lastError ?: IllegalStateException("fetch latest version failed")
+            ensureActive()
+            onProgress(Progress.Verifying)
+            verifyArchive(context, part, update)
+            ensureActive()
+            if (!part.renameTo(target)) throw IOException("Cannot prepare APK")
+            VerifiedApk(target)
+        } finally {
+            part.delete()
         }
     }
 
-    private fun fetchLatestUpdateOnce(url: String): RemoteUpdate {
-        val req =
-            Request.Builder()
-                .url(url)
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-        val call = okHttp.newCall(req)
-        val res = call.execute()
-        res.use { r ->
-            check(r.isSuccessful) { "HTTP ${r.code} ${r.message}" }
-            val body = r.body ?: error("empty body")
-            return parseChangelog(body.string())
+    internal fun installApk(context: Context, apk: VerifiedApk) {
+        check(enabled && context.packageName == PACKAGE)
+        if (!hasUpdateKey) throw InvalidUpdateKeyException()
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk.file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        context.startActivity(intent)
     }
 
+    private fun formatBytes(bytes: Long): String {
+        val b = bytes.coerceAtLeast(0)
+        if (b < 1024) return "${b}B"
+        val kb = b / 1024.0
+        if (kb < 1024) return String.format(Locale.US, "%.1fKB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(Locale.US, "%.1fMB", mb)
+        val gb = mb / 1024.0
+        return String.format(Locale.US, "%.2fGB", gb)
+    }
+
+    // Historical Markdown notes are parsed locally and cannot produce a downloadable update.
     internal fun parseChangelog(raw: String): RemoteUpdate {
         val versions = parseChangelogVersions(raw)
         return versions.first().copy(versions = versions)
@@ -176,12 +396,6 @@ object ApkUpdater {
         }
     }
 
-    fun apkUrlFor(versionName: String): String {
-        val cleanVersion = versionName.trim().removePrefix("v")
-        val channel = if (BuildConfig.DEBUG) "debug" else "release"
-        return "https://cat3399.top/blbl/blbl-$cleanVersion-$channel.apk"
-    }
-
     private data class VersionHeading(
         val level: Int,
         val versionName: String,
@@ -193,155 +407,6 @@ object ApkUpdater {
             ?: return null
         val level = match.groupValues[1].length
         val versionName = match.groupValues[2].trim()
-        if (parseVersion(versionName) == null) return null
         return VersionHeading(level = level, versionName = versionName)
-    }
-
-    fun isRemoteNewer(remoteVersionName: String, currentVersionName: String = BuildConfig.VERSION_NAME): Boolean {
-        val remote = parseVersion(remoteVersionName) ?: return false
-        val current = parseVersion(currentVersionName) ?: return remoteVersionName.trim() != currentVersionName.trim()
-        return compareVersion(remote, current) > 0
-    }
-
-    suspend fun downloadApkToCache(
-        context: Context,
-        url: String = TEST_APK_URL,
-        onProgress: (Progress) -> Unit,
-    ): File {
-        onProgress(Progress.Connecting)
-
-        val dir = File(context.cacheDir, "test_update").apply { mkdirs() }
-        val part = File(dir, "update.apk.part")
-        val target = File(dir, "update.apk")
-        runCatching { part.delete() }
-        runCatching { target.delete() }
-
-        val req = Request.Builder().url(url).get().build()
-        val call = okHttp.newCall(req)
-        val res = call.await()
-        res.use { r ->
-            check(r.isSuccessful) { "HTTP ${r.code} ${r.message}" }
-            val body = r.body ?: error("empty body")
-            val total = body.contentLength().takeIf { it > 0 }
-            withContext(Dispatchers.IO) {
-                body.byteStream().use { input ->
-                    FileOutputStream(part).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        var downloaded = 0L
-
-                        var lastEmitAtMs = 0L
-                        var speedAtMs = System.currentTimeMillis()
-                        var speedBytes = 0L
-                        var bytesPerSecond = 0L
-
-                        while (true) {
-                            ensureActive()
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            downloaded += read
-
-                            // Speed estimate (1s window)
-                            speedBytes += read
-                            val nowMs = System.currentTimeMillis()
-                            val speedElapsedMs = nowMs - speedAtMs
-                            if (speedElapsedMs >= 1_000) {
-                                bytesPerSecond = (speedBytes * 1_000L / speedElapsedMs.coerceAtLeast(1)).coerceAtLeast(0)
-                                speedBytes = 0L
-                                speedAtMs = nowMs
-                            }
-
-                            // UI progress: at most 5 updates per second.
-                            if (nowMs - lastEmitAtMs >= 200) {
-                                lastEmitAtMs = nowMs
-                                onProgress(Progress.Downloading(downloadedBytes = downloaded, totalBytes = total, bytesPerSecond = bytesPerSecond))
-                            }
-                        }
-                        output.fd.sync()
-                    }
-                }
-            }
-        }
-
-        check(part.exists() && part.length() > 0) { "downloaded file is empty" }
-        check(part.renameTo(target)) { "rename failed" }
-        return target
-    }
-
-    fun installApk(context: Context, apkFile: File) {
-        val uri = installUriFor(context, apkFile)
-        val intent =
-            Intent(Intent.ACTION_VIEW).apply {
-                addCategory(Intent.CATEGORY_DEFAULT)
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        grantInstallerReadPermissions(context, intent, uri)
-        context.startActivity(intent)
-    }
-
-    @SuppressLint("SetWorldReadable")
-    private fun installUriFor(context: Context, apkFile: File): Uri {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val authority = "${context.packageName}.fileprovider"
-            FileProvider.getUriForFile(context, authority, apkFile)
-        } else {
-            apkFile.setReadable(true, false)
-            Uri.fromFile(apkFile)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun grantInstallerReadPermissions(
-        context: Context,
-        intent: Intent,
-        uri: Uri,
-    ) {
-        if (uri.scheme != "content") return
-
-        val installers =
-            context.packageManager.queryIntentActivities(
-                intent,
-                PackageManager.MATCH_DEFAULT_ONLY,
-            )
-        for (installer in installers) {
-            val packageName = installer.activityInfo?.packageName ?: continue
-            context.grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
-
-    private fun formatBytes(bytes: Long): String {
-        val b = bytes.coerceAtLeast(0)
-        if (b < 1024) return "${b}B"
-        val kb = b / 1024.0
-        if (kb < 1024) return String.format(Locale.US, "%.1fKB", kb)
-        val mb = kb / 1024.0
-        if (mb < 1024) return String.format(Locale.US, "%.1fMB", mb)
-        val gb = mb / 1024.0
-        return String.format(Locale.US, "%.2fGB", gb)
-    }
-
-    private fun parseVersion(raw: String): List<Int>? {
-        val cleaned = raw.trim().removePrefix("v")
-        val digitsOnly =
-            cleaned.takeWhile { ch ->
-                ch.isDigit() || ch == '.'
-            }
-        if (digitsOnly.isBlank()) return null
-        val parts = digitsOnly.split('.').filter { it.isNotBlank() }
-        if (parts.isEmpty()) return null
-        val nums = parts.map { it.toIntOrNull() ?: return null }
-        return nums
-    }
-
-    private fun compareVersion(a: List<Int>, b: List<Int>): Int {
-        val max = maxOf(a.size, b.size)
-        for (i in 0 until max) {
-            val ai = a.getOrElse(i) { 0 }
-            val bi = b.getOrElse(i) { 0 }
-            if (ai != bi) return ai.compareTo(bi)
-        }
-        return 0
     }
 }

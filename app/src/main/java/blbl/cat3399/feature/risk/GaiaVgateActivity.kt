@@ -3,6 +3,8 @@ package blbl.cat3399.feature.risk
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
+import android.text.TextUtils
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -10,13 +12,15 @@ import android.webkit.WebView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
+import blbl.cat3399.R
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.log.AppLog
-import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.BaseActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class GaiaVgateActivity : BaseActivity() {
     private lateinit var status: TextView
@@ -32,30 +36,17 @@ class GaiaVgateActivity : BaseActivity() {
             finish()
             return
         }
-        val registerContext =
-            buildString {
-                append("vVoucherLen=").append(vVoucher.length)
-                append(" vVoucherPrefix=").append(vVoucher.take(8))
-                append(" hasSess=").append(if (BiliClient.cookies.hasSessData()) 1 else 0)
-                append(" hasCsrf=").append(
-                    if (BiliClient.cookies.getCookieValue("bili_jct").orEmpty().trim().isNotBlank()) 1 else 0,
-                )
-                append(" hasGaiaVtoken=").append(
-                    if (
-                        BiliClient.cookies
-                            .getCookieValue("x-bili-gaia-vtoken")
-                            .orEmpty()
-                            .trim()
-                            .isNotBlank()
-                    ) {
-                        1
-                    } else {
-                        0
-                    },
-                )
-            }
 
-        status = TextView(this).apply { text = "正在申请风控验证…" }
+        status =
+            TextView(this).apply {
+                val density = resources.displayMetrics.density
+                val horizontal = (20 * density).toInt()
+                val vertical = (12 * density).toInt()
+                setPaddingRelative(horizontal, vertical, horizontal, vertical)
+                textSize = 17f
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                setText(R.string.verification_loading)
+            }
         webView =
             WebView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -75,16 +66,12 @@ class GaiaVgateActivity : BaseActivity() {
 
         lifecycleScope.launch {
             try {
-                AppLog.i("GaiaVgate", "register start $registerContext")
+                AppLog.i("GaiaVgate", "register start")
                 val reg =
                     withContext(Dispatchers.IO) {
                         BiliApi.gaiaVgateRegister(vVoucher)
                     }
-                AppLog.i(
-                    "GaiaVgate",
-                    "register ok $registerContext token=${reg.token.take(8)} gt=${reg.gt.take(6)} challenge=${reg.challenge.take(6)}",
-                )
-                status.text = "请完成验证…"
+                status.setText(R.string.verification_ready)
                 val bridge = Bridge(token = reg.token)
                 webView.addJavascriptInterface(bridge, "Android")
                 webView.loadDataWithBaseURL(
@@ -94,9 +81,11 @@ class GaiaVgateActivity : BaseActivity() {
                     "utf-8",
                     null,
                 )
-            } catch (t: Throwable) {
-                AppLog.e("GaiaVgate", "register failed $registerContext", t)
-                status.text = "申请失败：${t.message?.takeIf { it.isNotBlank() } ?: "未知错误"}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("GaiaVgate", "register failed error=${e.javaClass.simpleName}")
+                status.setText(R.string.verification_load_failed)
             }
         }
     }
@@ -121,7 +110,7 @@ class GaiaVgateActivity : BaseActivity() {
 
             lifecycleScope.launch {
                 try {
-                    status.text = "验证成功，正在提交…"
+                    status.setText(R.string.verification_submitting)
                     val grisk =
                         withContext(Dispatchers.IO) {
                             BiliApi.gaiaVgateValidate(
@@ -134,9 +123,11 @@ class GaiaVgateActivity : BaseActivity() {
                     val out = Intent().putExtra(EXTRA_GAIA_VTOKEN, grisk)
                     setResult(RESULT_OK, out)
                     finish()
-                } catch (t: Throwable) {
-                    AppLog.e("GaiaVgate", "validate failed token=${token.take(8)}", t)
-                    status.text = "提交失败：${t.message?.takeIf { it.isNotBlank() } ?: "未知错误"}"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e("GaiaVgate", "validate failed error=${e.javaClass.simpleName}")
+                    status.setText(R.string.verification_submit_failed)
                 }
             }
         }
@@ -158,13 +149,13 @@ class GaiaVgateActivity : BaseActivity() {
   </style>
 </head>
 <body>
-  <div>风控验证（极验）</div>
-  <button id="btnStart" disabled>开始验证</button>
+  <div>${TextUtils.htmlEncode(getString(R.string.verification_title))}</div>
+  <button id="btnStart" disabled>${TextUtils.htmlEncode(getString(R.string.verification_start))}</button>
   <div id="captcha"></div>
   <script>
     function start() {
       if (typeof initGeetest !== 'function') {
-        document.body.innerHTML = '<div>加载验证码脚本失败</div>';
+        document.body.textContent = ${JSONObject.quote(getString(R.string.verification_load_failed))};
         return;
       }
       initGeetest({

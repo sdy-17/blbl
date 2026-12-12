@@ -436,11 +436,6 @@ internal class IjkPlayerEngine(
     private fun ensurePlayer() {
         if (ijk != null) return
         val libLoader = IjkPlayerPlugin.libLoaderOrNull(appContext) ?: throw IjkPluginNotInstalledException()
-        runCatching { IjkMediaPlayer.loadLibrariesOnce(libLoader) }
-            .onFailure { t ->
-                AppLog.w("IjkEngine", "loadLibrariesOnce failed", t)
-                throw t
-            }
         runCatching { IjkMediaPlayer.native_profileBegin("libijkplayer.so") }
         ijk =
             runCatching { IjkMediaPlayer(libLoader) }
@@ -769,7 +764,7 @@ internal class IjkPlayerEngine(
         }
     }
 
-    internal class IjkPluginNotInstalledException : RuntimeException("IjkPlayer 插件未安装，请先下载插件或切回 ExoPlayer")
+    internal class IjkPluginNotInstalledException : RuntimeException("内置 IjkPlayer 不可用，请切换到 ExoPlayer")
 
     private class IjkPlayerErrorException(
         val what: Int,

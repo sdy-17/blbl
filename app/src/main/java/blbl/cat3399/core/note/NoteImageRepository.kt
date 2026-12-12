@@ -3,11 +3,10 @@ package blbl.cat3399.core.note
 import androidx.collection.LruCache
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -23,7 +22,7 @@ object NoteImageRepository {
     private const val TAG = "NoteImageRepo"
     private const val MAX_CACHE_ITEMS = 256
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val lock = Any()
 
     private val cache =
@@ -31,62 +30,41 @@ object NoteImageRepository {
             override fun sizeOf(key: Long, value: List<NoteImage>): Int = 1
         }
 
-    private val inFlight: ConcurrentHashMap<Long, Job> = ConcurrentHashMap()
-    private val waiters: ConcurrentHashMap<Long, MutableList<(List<NoteImage>) -> Unit>> = ConcurrentHashMap()
+    private val waiters = HashMap<Long, MutableList<(List<NoteImage>) -> Unit>>()
 
     fun load(cvid: Long, onResult: (List<NoteImage>) -> Unit) {
-        val safe = cvid.takeIf { it > 0 } ?: run {
-            onResult(emptyList())
+        // Always dispatch callbacks, even on a cache hit. A synchronous update inside
+        // RecyclerView.onBindViewHolder would notify an adapter during layout.
+        if (cvid <= 0) {
+            scope.launch { onResult(emptyList()) }
             return
         }
-
-        synchronized(lock) {
-            val cached = cache.get(safe)
-            if (cached != null) {
-                onResult(cached)
-                return
+        val hit = synchronized(lock) {
+            cache.get(cvid) ?: run {
+                waiters[cvid]?.let { it.add(onResult); return }
+                waiters[cvid] = mutableListOf(onResult)
+                null
             }
         }
-
-        // Avoid ConcurrentHashMap.compute(...) here: on Android 5.1, java.util.function.* is missing
-        // and Kotlin's SAM adapter for BiFunction can crash with NoClassDefFoundError.
-        synchronized(lock) {
-            val list = waiters[safe]
-            if (list != null) {
-                list.add(onResult)
-            } else {
-                waiters[safe] = mutableListOf(onResult)
+        scope.launch {
+            if (hit != null) {
+                onResult(hit)
+                return@launch
             }
-
-            if (inFlight[safe]?.isActive == true) return
-
-            val job =
-                scope.launch {
-                    val images =
-                        runCatching {
-                            withContext(Dispatchers.IO) {
-                                fetchNoteImages(cvid = safe)
-                            }
-                        }.onFailure { t ->
-                            AppLog.w(TAG, "load failed cvid=$safe", t)
-                        }.getOrDefault(emptyList())
-
-                    synchronized(lock) {
-                        cache.put(safe, images)
-                    }
-
-                    val callbacks =
-                        synchronized(lock) {
-                            val out = waiters.remove(safe).orEmpty().toList()
-                            inFlight.remove(safe)
-                            out
-                        }
-                    callbacks.forEach { cb ->
-                        runCatching { cb(images) }
-                    }
-                }
-
-            inFlight[safe] = job
+            val result = try {
+                withContext(Dispatchers.IO) { fetchNoteImages(cvid) }
+            } catch (cancelled: CancellationException) {
+                synchronized(lock) { waiters.remove(cvid) }
+                throw cancelled
+            } catch (e: Exception) {
+                AppLog.w(TAG, "load failed error=${e.javaClass.simpleName}")
+                null
+            }
+            val callbacks = synchronized(lock) {
+                if (result != null) cache.put(cvid, result)
+                waiters.remove(cvid).orEmpty()
+            }
+            for (callback in callbacks) runCatching { callback(result.orEmpty()) }
         }
     }
 
@@ -99,9 +77,7 @@ object NoteImageRepository {
         val json = BiliClient.getJson(url)
         val code = json.optInt("code", 0)
         if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            AppLog.w(TAG, "note publish info failed cvid=$cvid code=$code msg=$msg")
-            return emptyList()
+            throw java.io.IOException("Note request failed with code $code")
         }
 
         val data = json.optJSONObject("data") ?: JSONObject()
@@ -109,7 +85,7 @@ object NoteImageRepository {
         return extractFirstImagesFromContent(content, limit = 3)
     }
 
-    private fun extractFirstImagesFromContent(content: String, limit: Int): List<NoteImage> {
+    internal fun extractFirstImagesFromContent(content: String, limit: Int): List<NoteImage> {
         if (content.isBlank() || limit <= 0) return emptyList()
         if (!content.startsWith("[")) return emptyList()
 
@@ -123,10 +99,10 @@ object NoteImageRepository {
             val rawUrl = img.optString("url", "").trim()
             val url =
                 when {
-                    rawUrl.startsWith("http") -> rawUrl
+                    rawUrl.startsWith("https://") || rawUrl.startsWith("http://") -> rawUrl
                     rawUrl.startsWith("//") -> "https:$rawUrl"
                     else -> continue
-            }
+                }
             if (url.isBlank()) continue
             if (out.any { it.url == url }) continue
             out.add(

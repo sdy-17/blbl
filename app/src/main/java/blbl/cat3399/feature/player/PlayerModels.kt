@@ -99,7 +99,23 @@ internal data class PlaybackConstraints(
     val allowDolbyVision: Boolean = true,
     val allowDolbyAudio: Boolean = true,
     val allowFlacAudio: Boolean = true,
-)
+    val failedVideoTracks: Set<Pair<Int, Int>> = emptySet(),
+    val maxVideoQn: Int? = null,
+) {
+    fun permitsVideo(qn: Int, codecid: Int, isDolbyVision: Boolean): Boolean =
+        (!isDolbyVision || allowDolbyVision) &&
+            (maxVideoQn == null || qnRank(qn) <= qnRank(maxVideoQn)) &&
+            (qn to codecid) !in failedVideoTracks
+
+    fun afterVideoFailure(picked: Playable.Dash): PlaybackConstraints? {
+        val failed = picked.qn to picked.codecid
+        if (failed in failedVideoTracks) return null
+        val next = copy(failedVideoTracks = failedVideoTracks + failed, maxVideoQn = picked.qn)
+        return next.takeIf {
+            picked.videoRepresentations.any { track -> next.permitsVideo(track.qn, track.codecid, track.isDolbyVision) }
+        }
+    }
+}
 
 internal data class ResumeCandidate(
     val rawTime: Long,
@@ -187,6 +203,8 @@ internal fun PlayerSessionSettings.toEngineSwitchJsonString(): String {
             put("danmakuArea", danmaku.area.toDouble())
             put("danmakuLaneDensity", danmaku.laneDensity.prefValue)
             put("danmakuShowHighLikeIcon", danmaku.showHighLikeIcon)
+            put("danmakuMaxVisible", danmaku.localRules.maxVisible)
+            put("danmakuSubtitleProtection", danmaku.localRules.subtitleProtection.key)
             put("debugEnabled", debugEnabled)
             put("engineKind", engineKind.prefValue)
         }
@@ -280,6 +298,10 @@ internal fun PlayerSessionSettings.restoreFromEngineSwitchJsonString(raw: String
                 area = danArea,
                 laneDensity = danLaneDensity,
                 showHighLikeIcon = danShowHighLikeIcon,
+                localRules = danmaku.localRules.withDisplaySettings(
+                    optInt("danmakuMaxVisible", danmaku.localRules.maxVisible),
+                    obj.optString("danmakuSubtitleProtection", danmaku.localRules.subtitleProtection.key),
+                ),
             ),
         debugEnabled = dbg,
         engineKind = restoredEngineKind,

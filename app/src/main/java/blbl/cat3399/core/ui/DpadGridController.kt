@@ -96,6 +96,9 @@ internal class DpadGridController(
          */
         fun onTopEdge(): Boolean
 
+        /** A visible footer can take focus before pagination. Return false for normal loading. */
+        fun onBottomEdge(): Boolean = false
+
         /**
          * Called when DPAD_LEFT is pressed and focus-search can't find another item in the grid.
          *
@@ -324,6 +327,18 @@ internal class DpadGridController(
      */
     fun unparkFocusAfterDataSetReset() {
         unparkFocusInRecyclerViewIfNeeded()
+    }
+
+    /** Release the load-more guard on network errors so pressing down again retries. */
+    fun restoreFocusAfterLoadFailure(): Boolean {
+        val anchor = pendingFocusAfterLoadMoreAnchorPos
+        if (anchor == RecyclerView.NO_POSITION) return false
+        clearPendingFocusAfterLoadMore()
+        if (!installed || !config.isEnabled() || !recyclerView.hasFocus()) return false
+        val count = recyclerView.adapter?.itemCount ?: return false
+        if (count == 0) return false
+        scrollAndFocusAdapterPosition(anchor.coerceIn(0, count - 1), smooth = false)
+        return true
     }
 
     fun consumePendingFocusAfterLoadMore(): Boolean {
@@ -690,6 +705,7 @@ internal class DpadGridController(
             return true
         }
 
+        if (focusFooterAtBottom(position)) return true
         if (callbacks.canLoadMore()) {
             pendingFocusAfterLoadMoreAnchorPos = position
             pendingFocusAfterLoadMoreTargetPos = RecyclerView.NO_POSITION
@@ -726,6 +742,7 @@ internal class DpadGridController(
             return true
         }
 
+        if (focusFooterAtBottom(lastKnownFocusedAdapterPos)) return true
         if (callbacks.canLoadMore()) {
             val adapter = recyclerView.adapter
             val itemCount = adapter?.itemCount ?: 0
@@ -748,6 +765,30 @@ internal class DpadGridController(
         }
         // Always consume: the whole purpose of this fallback is preventing outflow to other containers.
         return true
+    }
+
+    private fun focusFooterAtBottom(position: Int): Boolean {
+        val last = (recyclerView.adapter?.itemCount ?: 0) - 1
+        if (position !in 0..last) return false
+        val manager = recyclerView.layoutManager
+        if (manager is GridLayoutManager) {
+            val spans = manager.spanCount
+            if (last - position >= spans) return false
+            val lookup = manager.spanSizeLookup
+            if (lookup is GridLayoutManager.DefaultSpanSizeLookup) {
+                if (position / spans != last / spans) return false
+            } else if (lookup.getSpanGroupIndex(position, spans) != lookup.getSpanGroupIndex(last, spans)) return false
+        } else if (position != last) return false
+        return callbacks.onBottomEdge()
+    }
+
+    /** UP from an explicit footer returns to the column that opened it. */
+    fun returnFromBottomEdge(): Boolean {
+        if (!installed || !config.isEnabled()) return false
+        val last = (recyclerView.adapter?.itemCount ?: 0) - 1
+        if (last < 0) return false
+        val position = lastKnownFocusedAdapterPos.takeIf { it in 0..last } ?: last
+        return recyclerView.findViewHolderForAdapterPosition(position)?.itemView?.requestFocus() == true
     }
 
     private fun parkFocusInRecyclerViewForLoadMore(keepDescendantFocusabilityOverridden: Boolean = false) {

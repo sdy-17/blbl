@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 fun Fragment.openUpDetailFromVideoCard(card: VideoCard) {
+    if (!isResumed || view == null) return
     val mid = card.ownerMid?.takeIf { it > 0L }
     if (mid != null) {
         startUpDetail(mid = mid, card = card)
@@ -22,9 +23,10 @@ fun Fragment.openUpDetailFromVideoCard(card: VideoCard) {
         return
     }
 
-    lifecycleScope.launch {
+    viewLifecycleOwner.lifecycleScope.launch {
         try {
             val detail = if (card.bvid.isNotBlank()) BiliApi.videoDetail(card.bvid) else BiliApi.videoDetail(safeAid ?: 0L)
+            if (!isResumed) return@launch
             val viewMid = detail.owner?.mid ?: 0L
             if (viewMid <= 0L) {
                 context?.let { AppToast.show(it, "未获取到 UP 主信息") }
@@ -34,6 +36,7 @@ fun Fragment.openUpDetailFromVideoCard(card: VideoCard) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!isResumed) return@launch
             context?.let { AppToast.show(it, "未获取到 UP 主信息") }
         }
     }

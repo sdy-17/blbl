@@ -155,7 +155,7 @@ object WebCookieMaintainer {
         AppLog.i(TAG, "ensureWebFingerprintCookies enter needHomepage=$needHomepage needSpi=$needSpi")
         if (needHomepage) {
             val t0 = SystemClock.elapsedRealtime()
-            runCatching { BiliClient.getBytes("https://www.bilibili.com/") }
+            runCatching { BiliClient.refreshHomepageCookies() }
                 .onFailure { AppLog.w(TAG, "ensureWebFingerprintCookies homepage failed", it) }
             AppLog.i(TAG, "ensureWebFingerprintCookies homepage cost=${SystemClock.elapsedRealtime() - t0}ms")
         }

@@ -1,11 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Blbl</string>
+    <string name="app_name">BiliDeck</string>
+    <string name="bilideck_description">第三方哔哩哔哩大屏客户端</string>
     <string name="badge_charging">充电</string>
     <string name="tab_recommend">推荐</string>
     <string name="tab_bangumi">番剧</string>
     <string name="tab_cinema">影视</string>
+    <string name="video_card_choose_action">选择操作</string>
+    <string name="video_card_action_title">%1$s\n%2$s</string>
+    <string name="grid_continue_loading">连续三页没有新视频，继续加载</string>
+    <string name="watch_order_fmt">排序  ·  %1$s  ▾</string>
+    <string name="watch_filter_fmt">筛选  ·  %1$s  ·  %2$d 个  ▾</string>
+    <string name="tab_continue">接着看</string>
     <string name="tab_popular">热门</string>
+    <string name="search_phone">手机输入</string>
+    <string name="search_voice">语音</string>
     <string name="tab_search">搜索</string>
     <string name="tab_category">分类</string>
     <string name="tab_dynamic">动态</string>
@@ -70,7 +79,6 @@
     <string name="search_user_live_actions_title">%1$s 正在直播</string>
     <string name="search_user_action_enter_live">进入直播间</string>
     <string name="search_user_action_open_profile">查看主页</string>
-    <string name="search_unsupported">该分类暂未实现</string>
     <string name="search_no_results">没有找到相关结果</string>
     <string name="label_following">关注</string>
     <string name="label_follower">粉丝</string>
@@ -86,7 +94,6 @@
     <string name="clear_login_title">清除登录</string>
     <string name="clear_login_message">将清除所有已保存帐号和当前登录状态，需要重新登录。</string>
     <string name="error_load_retry">加载失败，请重试</string>
-    <string name="error_search_retry">搜索失败，请重试</string>
     <string name="error_following_load_retry">关注列表加载失败，请重试</string>
     <string name="minimum_selection_fmt">至少保留 %1$d 项</string>
 
@@ -98,10 +105,10 @@
     <string name="up_stat_likes">获赞</string>
     <string name="up_stat_play">播放</string>
 
-    <string name="disclaimer_title">使用协议</string>
+    <string name="disclaimer_title">欢迎使用 BiliDeck</string>
     <string name="disclaimer_accept">接受并继续</string>
     <string name="disclaimer_exit">退出</string>
-    <string name="disclaimer_message">若要继续使用该应用需接受以下协议：\n\n本应用仅供学习交流使用，禁止用于其他用途。\n\n请在安装后的24小时内将本应用从设备中卸载，并且把APK安装文件删除。</string>
+    <string name="disclaimer_message">BiliDeck 是由 sdy-17 维护的第三方哔哩哔哩大屏客户端，仅供家庭自用和学习交流，请勿用于商业用途。\n\n视频和账号服务由哔哩哔哩提供。请遵守平台规则，尊重内容创作者的权益。\n\n正式版默认在启动时向家庭后台检查更新，可在设置中关闭。发现新版后由你确认下载和安装。运行日志保存在本机。</string>
 
     <string name="player_btn_subtitle">字幕</string>
     <string name="player_btn_list_panel">列表</string>
@@ -146,4 +153,5 @@
     <string name="player_touch_boost_fmt">倍速播放 x%1$s</string>
     <string name="player_touch_brightness_fmt">亮度 %1$d%%</string>
     <string name="player_touch_volume_fmt">音量 %1$d%%</string>
+    <string name="comment_image_unavailable">暂无图片，稍后可重试</string>
 </resources>

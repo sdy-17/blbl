@@ -1,5 +1,6 @@
 package blbl.cat3399.feature.my
 
+import blbl.cat3399.core.ui.replaceRows
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.view.isVisible
@@ -26,9 +27,12 @@ class BangumiFollowAdapter(
     }
 
     fun submit(list: List<BangumiSeason>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        val start = items.size
+        if (list.size > start && items == list.subList(0, start)) {
+            append(list.subList(start, list.size))
+        } else if (items != list) {
+            replaceRows(items, list) { it.seasonId }
+        }
     }
 
     fun append(list: List<BangumiSeason>) {
@@ -50,11 +54,18 @@ class BangumiFollowAdapter(
         return Vh(binding)
     }
 
+    override fun onViewRecycled(holder: Vh) {
+        holder.releaseImage()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: Vh, position: Int) = holder.bind(items[position], onClick)
 
     override fun getItemCount(): Int = items.size
 
     class Vh(private val binding: ItemBangumiFollowBinding) : RecyclerView.ViewHolder(binding.root) {
+        fun releaseImage() = ImageLoader.loadInto(binding.ivCover, null)
+
         fun bind(item: BangumiSeason, onClick: (position: Int, season: BangumiSeason) -> Unit) {
             binding.tvTitle.text = item.title
 

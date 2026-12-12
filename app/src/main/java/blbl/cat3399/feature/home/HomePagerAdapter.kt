@@ -22,6 +22,7 @@ object HomeTabs {
     val all: List<HomeTabSpec> =
         listOf(
             HomeTabSpec(KEY_RECOMMEND, R.string.tab_recommend) { VideoGridFragment.newRecommend() },
+            HomeTabSpec("continue", R.string.tab_continue) { blbl.cat3399.feature.my.MyToViewFragment.newContinue() },
             HomeTabSpec(KEY_POPULAR, R.string.tab_popular) { VideoGridFragment.newPopular() },
             HomeTabSpec(KEY_BANGUMI, R.string.tab_bangumi) { PgcRecommendGridFragment.newBangumi() },
             HomeTabSpec(KEY_CINEMA, R.string.tab_cinema) { PgcRecommendGridFragment.newCinema() },

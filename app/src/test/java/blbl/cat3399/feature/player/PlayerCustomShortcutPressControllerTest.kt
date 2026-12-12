@@ -11,6 +11,47 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerCustomShortcutPressControllerTest {
     @Test
+    fun openingPopupConsumesRemainingRepeatsAndReleaseButNotNextPress() = runTest {
+        val executed = mutableListOf<String>()
+        val controller = PlayerCustomShortcutPressController<String, String>(
+            scope = this,
+            longPressTimeoutMillis = 100,
+            isEligibleKey = { true },
+            bindingsForKey = { if (it == 10) PlayerCustomShortcutBindings(shortAction = "timer")
+                else PlayerCustomShortcutBindings(longAction = "captions") },
+            canDispatch = { true },
+            copyEventToken = { it },
+            executeAction = { _, _, action -> executed += action },
+        )
+        for (key in listOf(10, 11)) {
+            controller.onKeyDown(key, 0, "down")
+            advanceTimeBy(101)
+            assertEquals(true, controller.consumeHandledKey(key, isUp = false, isRepeat = true, canceled = false))
+            assertEquals(false, controller.consumeHandledKey(key + 2, isUp = true, isRepeat = false, canceled = false))
+            assertEquals(true, controller.consumeHandledKey(key, isUp = true, isRepeat = false, canceled = false))
+            assertEquals(false, controller.consumeHandledKey(key, isUp = false, isRepeat = false, canceled = false))
+        }
+        assertEquals(listOf("timer", "captions"), executed)
+    }
+
+    @Test
+    fun canceledPressNeverRunsShortOrLongAction() = runTest {
+        val controller = PlayerCustomShortcutPressController<String, String>(
+            scope = this,
+            longPressTimeoutMillis = 100,
+            isEligibleKey = { true },
+            bindingsForKey = { PlayerCustomShortcutBindings("short", "long") },
+            canDispatch = { true },
+            copyEventToken = { it },
+            executeAction = { _, _, _ -> error("canceled key") },
+        )
+        controller.onKeyDown(10, 0, "down")
+        assertEquals(true, controller.consumeHandledKey(10, isUp = true, isRepeat = false, canceled = true))
+        advanceTimeBy(101)
+        assertEquals(PlayerCustomShortcutDispatchResult.NotHandled, controller.onKeyUp(10, "up"))
+    }
+
+    @Test
     fun unboundKeyBypassesPolicyAndStateMachine() = runTest {
         var canDispatchCalls = 0
         var executeCalls = 0

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_local_saved">本机收藏</string>
+    <string name="live_saved_count">本机收藏 · %1$d</string>
+    <string name="live_save_current">收藏本房间</string>
+    <string name="live_saved_number">输入房间号</string>
+    <string name="live_saved_back">返回</string>
+    <string name="live_saved_pin">置顶</string>
+    <string name="live_saved_unpin">取消置顶</string>
+    <string name="live_saved_remove">移除</string>
+    <string name="live_saved_empty">还没有收藏。长按直播卡片、点播放器星标或输入房间号即可添加。收藏只保存在本机。</string>
+    <string name="live_saved_shortcut">选择房间直接换台，向右可置顶或移除。开播状态以进入房间时为准。</string>
+    <style name="LiveSavedButton" parent="LibraryControl">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">42dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+</resources>

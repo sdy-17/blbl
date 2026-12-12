@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -12,6 +13,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.R
 import blbl.cat3399.core.api.BiliApi
+import blbl.cat3399.core.api.BiliApiException
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.model.Following
 import blbl.cat3399.core.model.VideoCard
@@ -23,11 +25,16 @@ import blbl.cat3399.core.ui.GridSpanPolicy
 import blbl.cat3399.core.ui.UiScale
 import blbl.cat3399.core.ui.parkFocusForDataSetReset
 import blbl.cat3399.core.ui.requestFocusFirstItemOrSelfAfterRefresh
+import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.core.ui.uiScaler
 import blbl.cat3399.core.ui.unparkFocusAfterDataSetReset
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.databinding.FragmentDynamicBinding
-import blbl.cat3399.databinding.FragmentDynamicLoginBinding
+import blbl.cat3399.feature.following.FollowingListActivity
+import blbl.cat3399.feature.following.LoadedListSearch
+import blbl.cat3399.feature.following.UpDetailActivity
+import blbl.cat3399.feature.following.followingSessionMid
+import blbl.cat3399.feature.following.LocalListSearchBar
 import blbl.cat3399.feature.following.openUpDetailFromVideoCard
 import blbl.cat3399.feature.login.QrLoginActivity
 import blbl.cat3399.feature.player.VideoCardPlaylistPage
@@ -36,7 +43,6 @@ import blbl.cat3399.feature.video.VideoCardAdapter
 import blbl.cat3399.feature.video.VideoCardDismissBehavior
 import blbl.cat3399.feature.video.VideoCardVisibilityFilter
 import blbl.cat3399.feature.video.buildPagedVideoCardPlaybackHandle
-import blbl.cat3399.feature.video.defaultVideoCardPlaylistItem
 import blbl.cat3399.feature.video.openVideoDetailFromPlaybackHandle
 import blbl.cat3399.feature.video.openVideoFromPlaybackHandle
 import blbl.cat3399.feature.video.removeVideoCardAndRestoreFocus
@@ -44,6 +50,8 @@ import blbl.cat3399.ui.BackPressHandler
 import blbl.cat3399.ui.RefreshKeyHandler
 import blbl.cat3399.ui.SidebarFocusHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -55,11 +63,21 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         val offset: String?,
     )
 
-    private var _bindingLogin: FragmentDynamicLoginBinding? = null
     private var _binding: FragmentDynamicBinding? = null
 
     private lateinit var followAdapter: FollowingAdapter
     private lateinit var videoAdapter: VideoCardAdapter
+    private val creators = LoadedListSearch.creators()
+    private val videos = LoadedListSearch.videos()
+    private lateinit var creatorBar: LocalListSearchBar
+    private lateinit var feedBar: LocalListSearchBar
+    private var profile = ""
+    private var refreshJob: Job? = null
+    private var feedJob: Job? = null
+    private var followJob: Job? = null
+    private var expired = false
+
+    private fun isCurrent(): Boolean = _binding != null && profile == BiliClient.profileKey() && !expired
 
     private val loggedIn: Boolean
         get() = BiliClient.cookies.hasSessData()
@@ -67,6 +85,10 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     private val loadedStableKeys = HashSet<String>()
     private var isLoadingMore: Boolean = false
     private var endReached: Boolean = false
+    private var feedNeedsRefresh = false
+    private var feedFailed = false
+    private var followingFailed = false
+    private val visitedOffsets = HashSet<String>()
     private var nextOffset: String? = null
     private var nextPage: Int = 1
     private var requestToken: Int = 0
@@ -88,33 +110,35 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     private var pendingFocusFirstFeedCardAfterRefresh: Boolean = false
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        if (!loggedIn) {
-            _bindingLogin = FragmentDynamicLoginBinding.inflate(inflater, container, false)
-            return _bindingLogin!!.root
-        }
         _binding = FragmentDynamicBinding.inflate(inflater, container, false)
         return _binding!!.root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        if (!loggedIn) {
-            _bindingLogin?.btnLogin?.setOnClickListener {
-                startActivity(Intent(requireContext(), QrLoginActivity::class.java))
-            }
-            return
+        val binding = _binding ?: return
+        binding.loginPanel.btnLogin.setOnClickListener {
+            startActivity(Intent(requireContext(), QrLoginActivity::class.java))
         }
 
-        val binding = _binding ?: return
-
-        followAdapter = FollowingAdapter(::onFollowingClicked)
+        followAdapter = FollowingAdapter(::onFollowingClicked, ::onFollowingHeld)
         binding.recyclerFollowing.layoutManager = LinearLayoutManager(requireContext())
         binding.recyclerFollowing.adapter = followAdapter
+        creatorBar = LocalListSearchBar(
+            binding.creatorSearch, binding.recyclerFollowing, creators,
+            isAlive = { _binding === binding && isResumed && isCurrent() },
+            onFilter = {
+                followingListController?.clearPendingFocusAfterLoadMore()
+                renderFollowings()
+            },
+            loadPage = { if (userMid > 0) loadMoreFollowings() else loadAll() },
+            compact = true,
+        )
         binding.recyclerFollowing.clearOnScrollListeners()
         binding.recyclerFollowing.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (dy <= 0) return
-                    if (followIsLoadingMore || followEndReached) return
+                    if (creators.active || followIsLoadingMore || followEndReached || followingFailed) return
                     val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
                     val lastVisible = lm.findLastVisibleItemPosition()
                     val totalCount = followAdapter.itemCount
@@ -129,10 +153,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                 recyclerView = binding.recyclerFollowing,
                 callbacks =
                     object : DpadGridController.Callbacks {
-                        override fun onTopEdge(): Boolean {
-                            // No header/tab in Dynamic. Keep focus inside the list.
-                            return false
-                        }
+                        override fun onTopEdge(): Boolean = creatorBar.onTopEdge()
 
                         override fun onLeftEdge(): Boolean {
                             // Let MainActivity handle entering sidebar when appropriate.
@@ -141,7 +162,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
 
                         override fun onRightEdge() = Unit
 
-                        override fun canLoadMore(): Boolean = !followEndReached
+                        override fun canLoadMore(): Boolean = userMid > 0 && !followEndReached && !(followIsLoadingMore && followPage == 1)
 
                         override fun loadMore() {
                             loadMoreFollowings()
@@ -151,6 +172,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                     DpadGridController.Config(
                         isEnabled = { _binding != null && isResumed },
                         consumeRightEdge = false,
+                        enableCenterLongPressToLongClick = true,
                     ),
             ).also { it.install() }
         applyUiMode()
@@ -163,10 +185,13 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                 onOpenDetail = { _, pos -> openDetail(pos) },
                 onOpenUp = { card -> openUpDetailFromVideoCard(card) },
                 onCardRemoved = { stableKey ->
-                    _binding?.recyclerDynamic?.removeVideoCardAndRestoreFocus(
+                    videos.remove { it.stableKey() == stableKey }
+                    feedBar.render(isLoadingMore, endReached, failed = feedFailed)
+                    (_binding?.recyclerDynamic).removeVideoCardAndRestoreFocus(
                         adapter = videoAdapter,
                         stableKey = stableKey,
-                        isAlive = { _binding != null && isResumed },
+                        isAlive = { _binding === binding && isResumed && isCurrent() },
+                        onEmpty = { feedBar.focusSearch() },
                     )
                 },
             )
@@ -189,16 +214,25 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         binding.recyclerDynamic.layoutManager = GridLayoutManager(requireContext(), spanCountForWidth())
         binding.recyclerDynamic.adapter = videoAdapter
         (binding.recyclerDynamic.itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
+        feedBar = LocalListSearchBar(
+            binding.feedSearch, binding.recyclerDynamic, videos,
+            isAlive = { _binding === binding && isResumed && isCurrent() },
+            onFilter = {
+                dynamicGridController?.clearPendingFocusAfterLoadMore()
+                pendingFocusFirstFeedCardAfterRefresh = false
+                videoAdapter.submitIfChanged(videos.visible)
+            },
+            loadPage = { if (userMid > 0) loadMoreFeed() else loadAll() },
+            videos = true,
+            selectedCreator = { selectedFollowing?.name },
+        )
         dynamicGridController?.release()
         dynamicGridController =
             DpadGridController(
                 recyclerView = binding.recyclerDynamic,
                 callbacks =
                     object : DpadGridController.Callbacks {
-                        override fun onTopEdge(): Boolean {
-                            // No header/tab in Dynamic. Keep focus inside the grid.
-                            return false
-                        }
+                        override fun onTopEdge(): Boolean = feedBar.onTopEdge()
 
                         override fun onLeftEdge(): Boolean {
                             return focusSelectedFollowingIfAvailable()
@@ -206,7 +240,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
 
                         override fun onRightEdge() = Unit
 
-                        override fun canLoadMore(): Boolean = !endReached
+                        override fun canLoadMore(): Boolean = userMid > 0 && !endReached && !feedNeedsRefresh
 
                         override fun loadMore() {
                             loadMoreFeed()
@@ -222,7 +256,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (dy <= 0) return
-                    if (isLoadingMore || endReached) return
+                    if (videos.active || isLoadingMore || endReached || feedFailed) return
                     if (binding.swipeRefresh.isRefreshing) return
 
                     val lm = recyclerView.layoutManager as? GridLayoutManager ?: return
@@ -238,36 +272,53 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         )
 
         binding.swipeRefresh.setOnRefreshListener {
-            pendingFocusFirstFeedCardAfterRefresh = true
-            parkFocusForDataSetReset(followingListController, dynamicGridController)
-            loadAll(resetFeed = true)
+            pendingFocusFirstFeedCardAfterRefresh = false
+            loadAll()
         }
-        binding.swipeRefresh.isRefreshing = true
-        loadAll(resetFeed = true)
+        syncLogin(initial = true)
     }
 
-    private var baseFollowings: List<Following> = emptyList()
+    private var selectedFollowing: FollowingAdapter.FollowingUi? = null
     private var followItems: List<FollowingAdapter.FollowingUi> = emptyList()
     private var selectedMid: Long = FollowingAdapter.MID_ALL
 
     private fun onFollowingClicked(following: FollowingAdapter.FollowingUi) {
+        if (!isCurrent() || userMid <= 0) return
+        val changed = selectedMid != following.mid
+        if (!changed && isLoadingMore && feedNeedsRefresh) return
+        pendingFocusFirstFeedCardAfterRefresh = false
         selectedMid = following.mid
-        followAdapter.submit(followItems, selected = selectedMid)
-        resetAndLoadFeed()
+        selectedFollowing = following.takeUnless { it.isAll }
+        renderFollowings()
+        resetAndLoadFeed(sourceChanged = changed)
         maybeConsumeRecentUpdate(following)
+    }
+
+    private fun onFollowingHeld(following: FollowingAdapter.FollowingUi) {
+        if (!isCurrent() || !isResumed) return
+        val target = if (following.isAll) {
+            Intent(requireContext(), FollowingListActivity::class.java)
+        } else {
+            Intent(requireContext(), UpDetailActivity::class.java)
+                .putExtra(UpDetailActivity.EXTRA_MID, following.mid)
+                .putExtra(UpDetailActivity.EXTRA_NAME, following.name)
+                .putExtra(UpDetailActivity.EXTRA_AVATAR, following.avatarUrl)
+        }
+        startActivity(target)
     }
 
     private fun renderFollowings() {
         followItems = buildFollowingUiList()
-        if (selectedMid != FollowingAdapter.MID_ALL && followItems.none { it.mid == selectedMid }) {
-            selectedMid = FollowingAdapter.MID_ALL
-        }
         followAdapter.submit(followItems, selected = selectedMid)
     }
 
     private fun buildFollowingUiList(): List<FollowingAdapter.FollowingUi> {
-        val items = ArrayList<FollowingAdapter.FollowingUi>(baseFollowings.size + 1)
-        items += FollowingAdapter.FollowingUi(FollowingAdapter.MID_ALL, "所有", null, isAll = true)
+        val items = ArrayList<FollowingAdapter.FollowingUi>(creators.visible.size + 1)
+        if (!creators.active) {
+            items += FollowingAdapter.FollowingUi(FollowingAdapter.MID_ALL, "所有", null, isAll = true)
+            // A refresh only loads the first page. Keep the current UP reachable until their row returns.
+            selectedFollowing?.takeIf { it.mid !in loadedFollowMids }?.let { items += it.copy(showRecentUpdateDot = false) }
+        }
         val orderedFollowings = orderedFollowings()
         for (following in orderedFollowings) {
             val mid = following.mid
@@ -287,6 +338,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     }
 
     private fun orderedFollowings(): List<Following> {
+        val baseFollowings = creators.visible
         if (!currentRecentUpdatePriorityEnabled) return baseFollowings
         if (baseFollowings.isEmpty()) return baseFollowings
         val updated = ArrayList<Following>(baseFollowings.size)
@@ -306,216 +358,273 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         if (following.isAll || !following.showRecentUpdateDot) return
         val mid = following.mid.takeIf { it > 0L } ?: return
         if (!consumingRecentUpdateMids.add(mid)) return
+        val token = followRequestToken
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 BiliApi.consumeDynamicRecentUpdate(hostMid = mid)
-                if (_binding == null) return@launch
+                if (!isCurrent() || token != followRequestToken) return@launch
                 consumedRecentUpdateMids.add(mid)
                 renderFollowings()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 AppLog.w("Dynamic", "consume recent update failed mid=$mid", t)
             } finally {
-                consumingRecentUpdateMids.remove(mid)
+                if (token == followRequestToken) consumingRecentUpdateMids.remove(mid)
             }
         }
     }
 
-    private fun loadAll(resetFeed: Boolean) {
-        viewLifecycleOwner.lifecycleScope.launch {
+    private fun cancelLoads() {
+        followRequestToken++
+        requestToken++
+        refreshJob?.cancel()
+        feedJob?.cancel()
+        followJob?.cancel()
+        consumingRecentUpdateMids.clear()
+        followIsLoadingMore = false
+        isLoadingMore = false
+        followingListController?.clearPendingFocusAfterLoadMore()
+        dynamicGridController?.clearPendingFocusAfterLoadMore()
+    }
+
+    private fun syncLogin(initial: Boolean = false, invalid: Boolean = false) {
+        val binding = _binding ?: return
+        val next = BiliClient.profileKey()
+        val requiresLogin = invalid || !loggedIn
+        if (!initial && next == profile && requiresLogin == expired) return
+        cancelLoads()
+        if (requiresLogin || next != profile) {
+            creatorBar.release()
+            feedBar.release()
+            selectedMid = FollowingAdapter.MID_ALL
+            selectedFollowing = null
+            pendingFocusFirstFeedCardAfterRefresh = false
+            userMid = 0
+            creators.reset(clearQuery = true)
+            videos.reset(clearQuery = true)
+            loadedFollowMids.clear()
+            loadedStableKeys.clear()
+            visitedOffsets.clear()
+            feedNeedsRefresh = false
+            feedFailed = false
+            followingFailed = false
+            recentUpdatePriorityMids = emptySet()
+            consumedRecentUpdateMids.clear()
+            followItems = emptyList()
+            followAdapter.submit(emptyList())
+            videoAdapter.submit(emptyList())
+        } else if (initial) {
+            // A fragment can outlive its views. Restore only the active account before revalidation.
+            renderFollowings()
+            videoAdapter.submit(videos.visible)
+        }
+        profile = next
+        expired = requiresLogin
+        binding.loginPanel.root.isVisible = requiresLogin
+        binding.swipeRefresh.isVisible = !requiresLogin
+        binding.feedSearch.root.isVisible = !requiresLogin
+        binding.cardFollowing.isVisible = !requiresLogin
+        if (requiresLogin) {
+            binding.swipeRefresh.isRefreshing = false
+            if (invalid) {
+                AppToast.show(requireContext(), "登录态失效，请重新登录")
+                binding.loginPanel.btnLogin.requestFocus()
+            }
+        } else loadAll()
+    }
+
+    private fun loadAll() {
+        if (!isCurrent()) return
+        cancelLoads()
+        val token = followRequestToken
+        userMid = 0
+        creatorBar.render(loading = true, end = false)
+        feedBar.render(loading = true, end = false)
+        _binding?.swipeRefresh?.isRefreshing = true
+        refreshJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val nav = BiliApi.nav()
-                val data = nav.optJSONObject("data")
-                val mid = data?.optLong("mid") ?: 0L
-                val isLogin = data?.optBoolean("isLogin") ?: false
-                AppLog.i("Dynamic", "nav isLogin=$isLogin mid=$mid")
-                if (!isLogin || mid <= 0) {
-                    _binding?.swipeRefresh?.isRefreshing = false
-                    context?.let { AppToast.show(it, "登录态失效，请重新登录") }
+                if (!isCurrent() || token != followRequestToken) return@launch
+                val mid = followingSessionMid(nav, profile)
+                if (mid == null) {
+                    syncLogin(invalid = true)
                     return@launch
                 }
-
                 userMid = mid
+                // Loading the subscription rail should never block the video feed.
                 resetAndLoadFollowings()
-                if (resetFeed) resetAndLoadFeed() else loadMoreFeed()
+                resetAndLoadFeed()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("Dynamic", "load failed", t)
+                if (!isCurrent() || token != followRequestToken) return@launch
                 _binding?.swipeRefresh?.isRefreshing = false
+                pendingFocusFirstFeedCardAfterRefresh = false
+                unparkFocusAfterDataSetReset(followingListController, dynamicGridController)
+                feedFailed = true
+                followingFailed = true
+                creatorBar.render(loading = false, end = false, failed = true)
+                feedBar.render(loading = false, end = false, failed = true)
+                AppLog.e("Dynamic", "load failed", t)
                 context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
-            } finally {
-                if (!resetFeed) _binding?.swipeRefresh?.isRefreshing = false
             }
         }
     }
 
-    private suspend fun resetAndLoadFollowings() {
-        if (_binding == null) return
-        if (!this::followAdapter.isInitialized) return
-        if (userMid <= 0) return
-
-        loadedFollowMids.clear()
+    private fun resetAndLoadFollowings() {
         currentFollowingListOrder = BiliClient.prefs.followingListOrder
         currentRecentUpdatePriorityEnabled = BiliClient.prefs.dynamicFollowingRecentUpdateDotEnabled
-        recentUpdatePriorityMids = emptySet()
-        consumedRecentUpdateMids.clear()
         followPage = 1
         followEndReached = false
-        followIsLoadingMore = false
-        followingListController?.clearPendingFocusAfterLoadMore()
-        val token = ++followRequestToken
-        if (selectedMid == 0L) selectedMid = FollowingAdapter.MID_ALL
-        baseFollowings = emptyList()
-        renderFollowings()
-
-        followIsLoadingMore = true
-        try {
-            val res =
-                coroutineScope {
-                    val recentUpdateDeferred =
-                        if (currentRecentUpdatePriorityEnabled) {
-                            async {
-                                runCatching { BiliApi.dynamicRecentUpdateUpMids() }
-                                    .onFailure { AppLog.w("Dynamic", "load recent update up list failed", it) }
-                                    .getOrElse { emptySet() }
-                            }
-                        } else {
-                            null
-                        }
-                    val followingPage =
-                        BiliApi.followingsPage(vmid = userMid, pn = followPage, ps = 50, order = currentFollowingListOrder)
-                    recentUpdatePriorityMids = recentUpdateDeferred?.await().orEmpty()
-                    followingPage
-                }
-            if (token != followRequestToken) return
-
-            val filtered = res.items.filter { loadedFollowMids.add(it.mid) }
-            if (filtered.isEmpty()) {
-                followEndReached = true
-                context?.let { AppToast.show(it, "暂无关注") }
-                return
-            }
-
-            baseFollowings = filtered
-            renderFollowings()
-            followPage += 1
-            followEndReached = !res.hasMore
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            AppLog.e("Dynamic", "load followings failed page=$followPage", t)
-            context?.let { AppToast.show(it, getString(R.string.error_following_load_retry)) }
-        } finally {
-            if (token == followRequestToken) {
-                followIsLoadingMore = false
-            }
-        }
+        loadMoreFollowings()
     }
 
     private fun loadMoreFollowings() {
-        if (followIsLoadingMore || followEndReached) return
-        if (userMid <= 0) return
+        if (!isCurrent() || followIsLoadingMore || followEndReached || userMid <= 0) return
         val token = followRequestToken
         val targetPage = followPage.coerceAtLeast(1)
         followIsLoadingMore = true
-        viewLifecycleOwner.lifecycleScope.launch {
+        followingFailed = false
+        creatorBar.render(loading = true, end = false)
+        followJob = viewLifecycleOwner.lifecycleScope.launch {
+            var failed = false
             try {
-                val res = BiliApi.followingsPage(vmid = userMid, pn = targetPage, ps = 50, order = currentFollowingListOrder)
-                if (token != followRequestToken) return@launch
-
-                val filtered = res.items.filter { loadedFollowMids.add(it.mid) }
-                if (filtered.isNotEmpty()) {
-                    baseFollowings = baseFollowings + filtered
-                    renderFollowings()
+                val (res, recent) = coroutineScope {
+                    val updates: Deferred<Set<Long>>? = if (targetPage == 1 && currentRecentUpdatePriorityEnabled) async {
+                        try {
+                            BiliApi.dynamicRecentUpdateUpMids()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            AppLog.w("Dynamic", "recent update unavailable", e)
+                            emptySet<Long>()
+                        }
+                    } else null
+                    val page = BiliApi.followingsPage(vmid = userMid, pn = targetPage, ps = 50, order = currentFollowingListOrder)
+                    page to updates?.await()
                 }
+                if (!isCurrent() || token != followRequestToken) return@launch
+                if (targetPage == 1) {
+                    recentUpdatePriorityMids = recent.orEmpty()
+                    consumedRecentUpdateMids.clear()
+                    loadedFollowMids.clear()
+                    creators.reset()
+                }
+                val fresh = res.items.filter { it.mid > 0 && loadedFollowMids.add(it.mid) }
+                val visible = creators.append(fresh)
                 followPage = targetPage + 1
-                followEndReached = !res.hasMore
-                _binding?.let { b ->
-                    b.recyclerFollowing.postIfAlive(isAlive = { _binding === b && isResumed }) {
-                        followingListController?.consumePendingFocusAfterLoadMore()
+                followEndReached = !res.hasMore || res.items.isEmpty()
+                if (targetPage == 1 || visible.isNotEmpty()) renderFollowings()
+                if (visible.isNotEmpty()) {
+                    _binding?.let { b ->
+                        b.recyclerFollowing.postIfAlive(isAlive = { _binding === b && isResumed && token == followRequestToken }) {
+                            followingListController?.consumePendingFocusAfterLoadMore()
+                        }
                     }
-                }
+                } else followingListController?.restoreFocusAfterLoadFailure()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (!isCurrent() || token != followRequestToken) return@launch
+                if (t is BiliApiException && t.apiCode == -101) {
+                    syncLogin(invalid = true)
+                    return@launch
+                }
+                failed = true
+                followingListController?.restoreFocusAfterLoadFailure()
                 AppLog.e("Dynamic", "load followings failed page=$targetPage", t)
+                context?.let { AppToast.show(it, getString(R.string.error_following_load_retry)) }
             } finally {
-                if (token == followRequestToken) followIsLoadingMore = false
+                if (isCurrent() && token == followRequestToken) {
+                    followIsLoadingMore = false
+                    followingFailed = failed
+                    creatorBar.render(loading = false, end = followEndReached, failed = failed)
+                }
             }
         }
     }
 
-    private fun resetAndLoadFeed() {
+    private fun resetAndLoadFeed(sourceChanged: Boolean = false) {
         dynamicGridController?.clearPendingFocusAfterLoadMore()
-        loadedStableKeys.clear()
-        nextOffset = null
-        nextPage = 1
-        endReached = false
-        isLoadingMore = false
         requestToken++
-        videoAdapter.submit(emptyList())
+        feedJob?.cancel()
+        if (sourceChanged) {
+            videos.reset()
+            loadedStableKeys.clear()
+            visitedOffsets.clear()
+            nextOffset = null
+            nextPage = 1
+            endReached = false
+            videoAdapter.submit(emptyList())
+        }
+        feedNeedsRefresh = true
+        isLoadingMore = false
         _binding?.swipeRefresh?.isRefreshing = true
         loadMoreFeed()
     }
 
     private fun loadMoreFeed() {
-        if (isLoadingMore || endReached) return
-        if (selectedMid == 0L) {
-            endReached = true
-            _binding?.swipeRefresh?.isRefreshing = false
-            return
-        }
+        if (!isCurrent() || isLoadingMore || (endReached && !feedNeedsRefresh) || userMid <= 0) return
         val token = requestToken
+        val refresh = feedNeedsRefresh
         isLoadingMore = true
-        viewLifecycleOwner.lifecycleScope.launch {
+        feedFailed = false
+        feedBar.render(loading = true, end = false)
+        feedJob = viewLifecycleOwner.lifecycleScope.launch {
+            var failed = false
             try {
-                if (selectedMid == FollowingAdapter.MID_ALL) {
-                    var currentOffset = nextOffset
-                    while (true) {
-                        val page = BiliApi.dynamicAllVideo(offset = currentOffset)
-                        if (token != requestToken) return@launch
-                        val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(page.items, loadedStableKeys)
-                        nextOffset = page.nextOffset
-                        endReached = nextOffset == null
-                        if (visibleItems.isNotEmpty() || endReached || nextOffset == currentOffset || page.items.isEmpty()) {
-                            visibleItems.forEach { loadedStableKeys.add(it.stableKey()) }
-                            videoAdapter.append(visibleItems)
-                            break
-                        }
-                        currentOffset = nextOffset
+                // Stage empty pages too. A later failure must leave the old list and its cursor together.
+                val visited = HashSet<FeedContinuationCursor>()
+                var cursor = if (refresh) FeedContinuationCursor(selectedMid, 1, null)
+                    else FeedContinuationCursor(selectedMid, nextPage, nextOffset)
+                while (true) {
+                    visited.add(cursor)
+                    val page = fetchFeedPage(cursor)
+                    if (!isCurrent() || token != requestToken) return@launch
+                    val fresh = VideoCardVisibilityFilter.filterVisibleFresh(page.cards, if (refresh) emptySet() else loadedStableKeys)
+                    val next = page.nextCursor
+                    val end = !page.canAdvance || next in visited ||
+                        (!refresh && next.offset != null && next.offset in visitedOffsets)
+                    // A manual extension of a filtered list fetches exactly one source page.
+                    if (!videos.active && fresh.isEmpty() && !end && visited.size < 3) {
+                        cursor = next
+                        continue
                     }
-                } else {
-                    var targetPage = nextPage.coerceAtLeast(1)
-                    while (true) {
-                        val page =
-                            BiliApi.spaceArcSearchPage(
-                                mid = selectedMid,
-                                pn = targetPage,
-                                ps = 30,
-                            )
-                        if (token != requestToken) return@launch
-
-                        val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(page.items, loadedStableKeys)
-                        nextPage = targetPage + 1
-                        endReached = !page.hasMore
-                        if (visibleItems.isNotEmpty() || endReached || page.items.isEmpty()) {
-                            visibleItems.forEach { loadedStableKeys.add(it.stableKey()) }
-                            videoAdapter.append(visibleItems)
-                            break
+                    if (refresh) {
+                        if (pendingFocusFirstFeedCardAfterRefresh && _binding?.recyclerDynamic?.hasFocus() == true) {
+                            parkFocusForDataSetReset(dynamicGridController)
                         }
-                        targetPage = nextPage
+                        videos.reset()
+                        loadedStableKeys.clear()
+                        visitedOffsets.clear()
+                        feedNeedsRefresh = false
                     }
+                    visited.mapNotNullTo(visitedOffsets) { it.offset }
+                    nextPage = next.page
+                    nextOffset = next.offset
+                    endReached = end
+                    fresh.forEach { loadedStableKeys.add(it.stableKey()) }
+                    val visible = videos.append(fresh)
+                    if (refresh) videoAdapter.submitIfChanged(videos.visible) else videoAdapter.append(visible)
+                    if (visible.isEmpty()) dynamicGridController?.restoreFocusAfterLoadFailure()
+                    break
                 }
                 _binding?.let { b ->
-                    b.recyclerDynamic.postIfAlive(isAlive = { _binding === b && isResumed }) {
+                    val isUiAlive = { _binding === b && isResumed && token == requestToken }
+                    b.recyclerDynamic.postIfAlive(isAlive = isUiAlive) {
                         if (pendingFocusFirstFeedCardAfterRefresh) {
                             pendingFocusFirstFeedCardAfterRefresh = false
-                            val recycler = b.recyclerDynamic
-                            val isUiAlive = { _binding === b && isResumed }
-                            recycler.requestFocusFirstItemOrSelfAfterRefresh(
-                                itemCount = videoAdapter.itemCount,
-                                smoothScroll = false,
-                                isAlive = isUiAlive,
-                                onDone = { unparkFocusAfterDataSetReset(followingListController, dynamicGridController) },
-                            )
+                            if (b.root.isInTouchMode || (!b.recyclerDynamic.hasFocus() && activity?.currentFocus != null)) {
+                                unparkFocusAfterDataSetReset(followingListController, dynamicGridController)
+                            } else if (videoAdapter.itemCount == 0) {
+                                unparkFocusAfterDataSetReset(followingListController, dynamicGridController)
+                                feedBar.focusSearch()
+                            } else {
+                                b.recyclerDynamic.requestFocusFirstItemOrSelfAfterRefresh(
+                                    itemCount = videoAdapter.itemCount,
+                                    smoothScroll = false,
+                                    isAlive = isUiAlive,
+                                    onDone = { unparkFocusAfterDataSetReset(followingListController, dynamicGridController) },
+                                )
+                            }
                             return@postIfAlive
                         }
                         dynamicGridController?.consumePendingFocusAfterLoadMore()
@@ -523,11 +632,27 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (!isCurrent() || token != requestToken) return@launch
+                if (t is BiliApiException && t.apiCode == -101) {
+                    syncLogin(invalid = true)
+                    return@launch
+                }
+                failed = true
+                dynamicGridController?.restoreFocusAfterLoadFailure()
+                if (pendingFocusFirstFeedCardAfterRefresh) {
+                    pendingFocusFirstFeedCardAfterRefresh = false
+                    unparkFocusAfterDataSetReset(followingListController, dynamicGridController)
+                    if (isResumed && videoAdapter.itemCount == 0 && _binding?.root?.isInTouchMode == false) feedBar.focusSearch()
+                }
                 AppLog.e("Dynamic", "load feed failed mid=$selectedMid", t)
                 context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {
-                if (token == requestToken) _binding?.swipeRefresh?.isRefreshing = false
-                isLoadingMore = false
+                if (isCurrent() && token == requestToken) {
+                    _binding?.swipeRefresh?.isRefreshing = false
+                    isLoadingMore = false
+                    feedFailed = failed
+                    feedBar.render(loading = false, end = endReached, failed = failed)
+                }
             }
         }
     }
@@ -544,52 +669,34 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     }
 
     private fun focusSelectedFollowingIfAvailable(): Boolean {
-        val b = _binding ?: return false
-        val recyclerFollowing = b.recyclerFollowing
-        val isUiAlive = { _binding === b && isResumed }
-        recyclerFollowing.postIfAlive(isAlive = isUiAlive) {
-            val recycler = recyclerFollowing
-            val selectedChild =
-                (0 until recycler.childCount)
-                    .map { recycler.getChildAt(it) }
-                    .firstOrNull { it?.isSelected == true }
-            if (selectedChild != null) {
-                selectedChild.requestFocus()
-                return@postIfAlive
-            }
-
-            val vh = recycler.findViewHolderForAdapterPosition(0)
-            if (vh != null) {
-                vh.itemView.requestFocus()
-                return@postIfAlive
-            }
-
-            if ((recycler.adapter?.itemCount ?: 0) <= 0) {
-                recycler.requestFocus()
-                return@postIfAlive
-            }
-
-            recycler.scrollToPosition(0)
-            recycler.postIfAlive(isAlive = isUiAlive) {
-                recycler.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() ?: recycler.requestFocus()
-            }
-        }
-        return true
+        val binding = _binding ?: return false
+        if (followItems.isEmpty()) return creatorBar.focusSearch()
+        val selected = followItems.indexOfFirst { it.mid == selectedMid }.coerceAtLeast(0)
+        return binding.recyclerFollowing.requestFocusAdapterPositionReliable(
+            position = selected,
+            smoothScroll = false,
+            isAlive = { _binding === binding && isResumed && isCurrent() },
+            onFocused = {},
+        )
     }
 
     override fun onDestroyView() {
-        _bindingLogin = null
+        cancelLoads()
+        creatorBar.release()
+        feedBar.release()
         dynamicGridController?.release()
         dynamicGridController = null
         followingListController?.release()
         followingListController = null
-        followRequestToken++
+        _binding?.recyclerFollowing?.adapter = null
+        _binding?.recyclerDynamic?.adapter = null
         _binding = null
         super.onDestroyView()
     }
 
     override fun onResume() {
         super.onResume()
+        syncLogin()
         (_binding?.recyclerDynamic?.layoutManager as? GridLayoutManager)?.let { lm ->
             val desired = spanCountForWidth()
             if (lm.spanCount != desired) lm.spanCount = desired
@@ -597,27 +704,27 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     }
 
     override fun handleBackPressed(): Boolean {
-        // Dynamic page has no tabs: Back in content should go to sidebar (focus-based navigation).
-        val root = _binding?.root ?: _bindingLogin?.root ?: return false
+        val binding = _binding ?: return false
         val focused = activity?.currentFocus ?: return false
-        if (!FocusTreeUtils.isDescendantOf(focused, root)) return false
+        if (!FocusTreeUtils.isDescendantOf(focused, binding.root)) return false
+        if (binding.cardFollowing.hasFocus() && creatorBar.clear()) return true
+        if (feedBar.clear() || creatorBar.clear()) return true
         return (activity as? SidebarFocusHost)?.requestFocusSidebarSelectedNav() == true
     }
 
     override fun handleRefreshKey(): Boolean {
         if (!isResumed) return false
-        if (!loggedIn) {
+        if (!loggedIn || expired) {
             AppToast.show(requireContext(), "请先登录")
-            _bindingLogin?.btnLogin?.requestFocus()
+            _binding?.loginPanel?.btnLogin?.requestFocus()
             return true
         }
 
         val b = _binding ?: return false
         if (b.swipeRefresh.isRefreshing) return true
-        pendingFocusFirstFeedCardAfterRefresh = true
-        parkFocusForDataSetReset(followingListController, dynamicGridController)
+        pendingFocusFirstFeedCardAfterRefresh = b.recyclerDynamic.hasFocus() && !b.root.isInTouchMode
         b.swipeRefresh.isRefreshing = true
-        loadAll(resetFeed = true)
+        loadAll()
         return true
     }
 
@@ -673,36 +780,27 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
             nextCursorProvider = {
                 FeedContinuationCursor(selectedMid = selectedMid, page = nextPage, offset = nextOffset)
             },
-            hasMoreProvider = { selectedMid != 0L && !endReached },
-        ) { cursor ->
-            if (cursor.selectedMid == FollowingAdapter.MID_ALL) {
-                val page = BiliApi.dynamicAllVideo(offset = cursor.offset)
-                val nextOffset = page.nextOffset
-                VideoCardPlaylistPage(
-                    cards = page.items,
-                    nextCursor =
-                        FeedContinuationCursor(
-                            selectedMid = cursor.selectedMid,
-                            page = 1,
-                            offset = nextOffset,
-                        ),
-                    hasMore = nextOffset != null,
-                    canAdvance = nextOffset != null && nextOffset != cursor.offset && page.items.isNotEmpty(),
-                )
-            } else {
-                val pageNum = cursor.page.coerceAtLeast(1)
-                val page = BiliApi.spaceArcSearchPage(mid = cursor.selectedMid, pn = pageNum, ps = 30)
-                VideoCardPlaylistPage(
-                    cards = page.items,
-                    nextCursor =
-                        FeedContinuationCursor(
-                            selectedMid = cursor.selectedMid,
-                            page = pageNum + 1,
-                            offset = null,
-                        ),
-                    hasMore = page.hasMore,
-                    canAdvance = page.hasMore && page.items.isNotEmpty(),
-                )
-            }
+            // The filtered queue is the visible result set. More items must be loaded explicitly.
+            hasMoreProvider = { !videos.active && !endReached },
+            fetchPage = ::fetchFeedPage,
+        )
+
+    private suspend fun fetchFeedPage(cursor: FeedContinuationCursor): VideoCardPlaylistPage<FeedContinuationCursor> {
+        if (cursor.selectedMid == FollowingAdapter.MID_ALL) {
+            val page = BiliApi.dynamicAllVideo(offset = cursor.offset)
+            val offset = page.nextOffset
+            return VideoCardPlaylistPage(
+                cards = page.items,
+                nextCursor = cursor.copy(offset = offset),
+                hasMore = offset != null && offset != cursor.offset,
+            )
         }
+        val pageNum = cursor.page.coerceAtLeast(1)
+        val page = BiliApi.spaceArcSearchPage(mid = cursor.selectedMid, pn = pageNum, ps = 30)
+        return VideoCardPlaylistPage(
+            cards = page.items,
+            nextCursor = cursor.copy(page = pageNum + 1),
+            hasMore = page.hasMore && page.items.isNotEmpty(),
+        )
+    }
 }

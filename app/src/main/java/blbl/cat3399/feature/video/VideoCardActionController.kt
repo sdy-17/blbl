@@ -8,6 +8,8 @@ import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.AppToast
+import blbl.cat3399.core.ui.popup.AppPopup
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,7 @@ class VideoCardActionController(
     private val onOpenDetail: (VideoCard, Int) -> Unit,
     private val onOpenUp: (VideoCard) -> Unit,
     private val onCardRemoved: (String) -> Unit = {},
+    private val onRecommendationRulesChanged: ((Int) -> Unit)? = null,
     private val longPressActionProvider: () -> String = { BiliClient.prefs.videoCardLongPressAction },
 ) : VideoCardActionDelegate {
     private val inFlightActionKeys = HashSet<String>()
@@ -63,8 +66,36 @@ class VideoCardActionController(
             VideoCardQuickActionId.WATCH_LATER -> addToWatchLater(card)
             VideoCardQuickActionId.OPEN_DETAIL -> openDetail(card, position)
             VideoCardQuickActionId.OPEN_UP -> onOpenUp(card)
-            VideoCardQuickActionId.DISMISS -> dismissCard(card)
+            VideoCardQuickActionId.DISMISS -> {
+                if (onRecommendationRulesChanged != null && dismissBehavior == VideoCardDismissBehavior.LocalNotInterested) {
+                    RecommendationFilters.showForCard(context, card, { onRecommendationRulesChanged.invoke(position) }) { dismissCard(card) }
+                } else if (dismissBehavior == VideoCardDismissBehavior.LocalNotInterested) {
+                    dismissCard(card)
+                } else {
+                    confirmRemoval(card)
+                }
+            }
         }
+    }
+
+    private fun confirmRemoval(card: VideoCard) {
+        val title = when (dismissBehavior) {
+            VideoCardDismissBehavior.DeleteHistory -> R.string.history_remove_confirm
+            VideoCardDismissBehavior.DeleteToView -> R.string.watch_later_remove_confirm
+            is VideoCardDismissBehavior.DeleteFavFolderItem -> R.string.favorite_remove_confirm
+            VideoCardDismissBehavior.LocalNotInterested -> return
+        }
+        val owner = BiliClient.profileKey()
+        AppPopup.confirm(
+            context = context,
+            title = context.getString(title),
+            message = card.title.ifBlank { card.bvid },
+            positiveText = context.getString(dismissActionLabelRes()),
+            preferCancel = true,
+            onPositive = {
+                if (scope.isActive && BiliClient.profileKey() == owner) dismissCard(card)
+            },
+        )
     }
 
     private fun openDetail(
@@ -85,17 +116,20 @@ class VideoCardActionController(
             AppToast.show(context, context.getString(R.string.video_card_action_missing_video_id))
             return
         }
+        val owner = BiliClient.profileKey()
         val actionKey = buildActionKey(card = card, suffix = "watch_later")
         if (!markInFlight(actionKey)) return
 
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    if (owner != BiliClient.profileKey()) return@withContext
                     BiliApi.toViewAdd(
                         bvid = safeBvid.takeIf { it.isNotBlank() },
                         aid = safeAid,
                     )
                 }
+                if (owner != BiliClient.profileKey()) return@launch
                 AppToast.show(context, context.getString(R.string.video_card_action_watch_later_done))
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -108,19 +142,23 @@ class VideoCardActionController(
     }
 
     private fun dismissCard(card: VideoCard) {
+        val owner = BiliClient.profileKey()
+        fun requireOwner() {
+            if (owner != BiliClient.profileKey()) throw CancellationException("Profile changed")
+        }
         when (dismissBehavior) {
             VideoCardDismissBehavior.LocalNotInterested -> {
                 val actionKey = buildActionKey(card = card, suffix = "not_interested")
                 if (!markInFlight(actionKey)) return
 
                 val stableKey = card.stableKey()
-                VideoCardVisibilityFilter.hide(stableKey)
                 onCardRemoved(stableKey)
                 AppToast.show(context, context.getString(R.string.video_card_action_not_interested_done))
 
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
+                            requireOwner()
                             BiliApi.videoFeedbackDislike(card)
                         }
                     } catch (t: Throwable) {
@@ -139,17 +177,23 @@ class VideoCardActionController(
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
+                            requireOwner()
                             when (val behavior = dismissBehavior) {
                                 VideoCardDismissBehavior.DeleteHistory -> {
-                                    BiliApi.historyDelete(kid = buildHistoryKid(card))
+                                    val kid = buildHistoryKid(card)
+                                    requireOwner()
+                                    BiliApi.historyDelete(kid = kid)
                                 }
 
                                 VideoCardDismissBehavior.DeleteToView -> {
-                                    BiliApi.toViewDelete(aid = resolveAid(card))
+                                    val aid = resolveAid(card)
+                                    requireOwner()
+                                    BiliApi.toViewDelete(aid = aid)
                                 }
 
                                 is VideoCardDismissBehavior.DeleteFavFolderItem -> {
                                     val aid = resolveAid(card)
+                                    requireOwner()
                                     BiliApi.favResourceDelete(
                                         aid = aid,
                                         mediaId = behavior.mediaId,
@@ -159,6 +203,7 @@ class VideoCardActionController(
                                 VideoCardDismissBehavior.LocalNotInterested -> Unit
                             }
                         }
+                        requireOwner()
                         onCardRemoved(card.stableKey())
                         AppToast.show(context, context.getString(R.string.video_card_action_delete_done))
                     } catch (t: Throwable) {
@@ -195,7 +240,8 @@ class VideoCardActionController(
     private fun dismissActionLabelRes(): Int {
         return when (dismissBehavior) {
             VideoCardDismissBehavior.LocalNotInterested -> R.string.video_card_action_not_interested
-            else -> R.string.video_card_action_delete
+            VideoCardDismissBehavior.DeleteHistory -> R.string.video_card_action_delete
+            else -> R.string.library_remove
         }
     }
 
@@ -217,9 +263,9 @@ class VideoCardActionController(
     }
 
     private fun errorMessage(t: Throwable): String {
-        val raw = (t as? BiliApiException)?.apiMessage?.trim().orEmpty().ifBlank { t.message.orEmpty().trim() }
+        val raw = (t as? BiliApiException)?.apiMessage?.trim().orEmpty()
         return when {
-            raw.isBlank() -> context.getString(R.string.video_card_action_failed)
+            raw.isBlank() || raw.contains("://") || raw.length > 90 -> context.getString(R.string.video_card_action_failed)
             raw == "missing_history_kid" -> context.getString(R.string.video_card_action_missing_video_id)
             raw == "missing_video_id" -> context.getString(R.string.video_card_action_missing_video_id)
             else -> raw

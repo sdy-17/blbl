@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import blbl.cat3399.core.net.BiliClient
@@ -44,6 +45,7 @@ object WindowDisplayPolicy {
         window.attributes = attrs
     }
 
+    @RequiresApi(Build.VERSION_CODES.P)
     private fun desiredCutoutMode(options: Options): Int {
         return if (options.avoidDisplayCutout) {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
@@ -52,6 +54,7 @@ object WindowDisplayPolicy {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.P)
     private fun allowCutoutMode(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS

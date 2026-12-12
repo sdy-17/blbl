@@ -50,7 +50,11 @@ internal fun PlayerActivity.autoSkipCategoryLabel(category: String?): String {
 
 internal fun PlayerActivity.updateProgressUi() {
     val exo = player ?: return
+    updatePlayPauseIcon()
+    // The old engine can still report position and completion while the next URL is pending.
+    if (initialSourcePending) return
     val duration = exo.duration.takeIf { it > 0 } ?: currentViewDurationMs ?: 0L
+    if (duration > 0L) timeline.onDurationAvailable(this)
     val pos = exo.currentPosition.coerceAtLeast(0L)
     val uiPos = resolvePlayerUiPositionMs(pos, holdScrubPreviewPosMs, keySeekPreviewPosMs)
     val bufPos = resolveSeekUiBufferedPositionMs(exo.bufferedPosition, uiPos)
@@ -58,7 +62,7 @@ internal fun PlayerActivity.updateProgressUi() {
     val uiScrubbing = scrubbing || holdScrubPreviewPosMs != null || keySeekPreviewPosMs != null
     updateQueueDurationLabel(duration, pos)
     if (!uiScrubbing) {
-        val timeText = "${formatHms(pos)} / ${formatHms(duration)}"
+        val timeText = timeline.timeText(pos, duration)
         if (binding.tvTime.text != timeText) binding.tvTime.text = timeText
         if (binding.tvSeekOsdTime.text != timeText) binding.tvSeekOsdTime.text = timeText
     }
@@ -96,9 +100,8 @@ internal fun PlayerActivity.updateProgressUi() {
         binding.progressSeekOsd.progress = 0
     }
     requestDanmakuSegmentsForPosition(pos, immediate = false)
-    val markerDurationMs = exo.duration.takeIf { it > 0 } ?: currentViewDurationMs ?: 0L
-    maybeUpdateAutoSkipSegmentMarkers(durationMs = markerDurationMs)
-    maybeTickAutoSkipSegments(posMs = pos)
+    maybeUpdateAutoSkipSegmentMarkers(durationMs = duration)
+    if (!pauseForSleepTimerIfDue()) maybeTickAutoSkipSegments(posMs = pos)
     maybeUpdateAutoNext(posMs = pos, durationMs = duration)
     updateBufferingOverlay()
 }
@@ -157,7 +160,7 @@ internal fun PlayerActivity.tryRollbackAutoResumeOnBack(): Boolean {
     autoResumeCancelledByUser = true
     trace?.log("resume:rollback", "from=${autoResumeUndoTargetMs.coerceAtLeast(0L)}ms")
     dismissAutoResumeHint()
-    exo.seekTo(0L)
+    commitUserSeek(exo, 0L)
     showSeekHint("已从头播放", hold = false)
     return true
 }
@@ -221,6 +224,7 @@ internal fun PlayerActivity.maybeUpdateAutoSkipSegmentMarkers(durationMs: Long) 
 }
 
 internal fun PlayerActivity.maybeTickAutoSkipSegments(posMs: Long) {
+    if (timeline.loop.startMs != null) return
     if (!BiliClient.prefs.playerAutoSkipSegmentsEnabled) return
     val exo = player ?: return
     if (!exo.playWhenReady) return
@@ -496,31 +500,13 @@ internal fun resumeHistoryMatchesCurrentCid(
         else -> true
     }
 
-private fun PlayerActivity.consumeIntentResumeCandidate(cid: Long): ResumeCandidate? {
-    val candidate = pendingIntentResumeCandidate
-    val expectedCid = pendingIntentResumeCid
-    val expectedEpId = pendingIntentResumeEpId
-    pendingIntentResumeCandidate = null
-    pendingIntentResumeCid = null
-    pendingIntentResumeEpId = null
-    if (candidate == null) return null
-    return candidate.takeIf {
-        resumeIntentMatchesCurrentMedia(
-            currentCid = cid,
-            currentEpId = currentEpId,
-            expectedCid = expectedCid,
-            expectedEpId = expectedEpId,
-        )
-    }
-}
-
 internal suspend fun PlayerActivity.resolveInitialAutoResume(
     playStream: VideoPlayStream,
     bvid: String,
     cid: Long,
     playbackToken: Int,
+    intentCandidate: ResumeCandidate?,
 ): InitialResumePosition? {
-    val intentCandidate = consumeIntentResumeCandidate(cid)
     if (!BiliClient.prefs.playerAutoResumeEnabled) return null
     if (autoResumeCancelledByUser) return null
     if (playbackToken != autoResumeToken) return null
@@ -549,7 +535,7 @@ internal suspend fun PlayerActivity.resolveInitialAutoResume(
         try {
             withTimeout(AUTO_RESUME_FALLBACK_TIMEOUT_MS) {
                 withContext(Dispatchers.IO) {
-                    BiliApi.videoPlayerInfo(bvid = bvid, cid = cid)
+                    timeline.info(bvid, cid)
                 }
             }
         } catch (_: TimeoutCancellationException) {

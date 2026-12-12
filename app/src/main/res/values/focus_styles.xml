@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 5–7 have no platform focus overlay to disable. -->
+    <style name="BlblCustomFocus" />
+</resources>

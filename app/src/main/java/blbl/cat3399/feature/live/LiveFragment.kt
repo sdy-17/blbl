@@ -2,6 +2,7 @@ package blbl.cat3399.feature.live
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -10,9 +11,11 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.viewpager2.adapter.FragmentStateAdapter
 import blbl.cat3399.core.log.AppLog
+import blbl.cat3399.R
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppPrefs
 import blbl.cat3399.core.ui.TabContentFocusTarget
+import blbl.cat3399.core.ui.UiScale
 import blbl.cat3399.core.ui.enableDpadTabFocus
 import blbl.cat3399.core.ui.findCurrentViewPagerChildFragment
 import blbl.cat3399.core.ui.findCurrentViewPagerChildFragmentAs
@@ -59,6 +62,22 @@ class LiveFragment : Fragment(), LiveGridTabSwitchFocusHost, BackPressHandler, L
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        binding.btnLiveSaved.setOnClickListener {
+            if (!isResumed) return@setOnClickListener
+            LiveSavedPicker(
+                activity = requireActivity(),
+                alive = { isResumed && _binding?.root === view },
+                changed = ::refreshSavedRooms,
+            ).open()
+        }
+        binding.btnLiveSaved.setOnKeyListener { _, code, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> focusSelectedTab()
+                KeyEvent.KEYCODE_DPAD_DOWN -> focusCurrentPageFirstCardFromTab()
+                else -> false
+            }
+        }
         setTabs(LiveTabs.visibleTabs(BiliClient.prefs, isLoggedIn = BiliClient.cookies.hasSessData()), force = true)
         backStackListener =
             FragmentManager.OnBackStackChangedListener {
@@ -70,7 +89,22 @@ class LiveFragment : Fragment(), LiveGridTabSwitchFocusHost, BackPressHandler, L
 
     override fun onResume() {
         super.onResume()
+        binding.btnLiveSaved.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * UiScale.factor(requireContext()))
+        refreshSavedRooms()
         setTabs(LiveTabs.visibleTabs(BiliClient.prefs, isLoggedIn = BiliClient.cookies.hasSessData()))
+    }
+
+    internal fun refreshSavedRooms() {
+        val b = _binding ?: return
+        val saved = LiveRoomStore.from(requireContext()).read()
+        b.btnLiveSaved.text = if (saved.rooms.isEmpty()) getString(R.string.live_local_saved)
+            else getString(R.string.live_saved_count, saved.rooms.size)
+        childFragmentManager.fragments.forEach { child ->
+            when (child) {
+                is LiveGridFragment -> child.updateSavedBadges(saved.ids)
+                is LiveAreaDetailFragment -> child.updateSavedBadges(saved.ids)
+            }
+        }
     }
 
     override fun openAreaDetail(parentAreaId: Int, parentTitle: String, areaId: Int, areaTitle: String): Boolean {
@@ -98,6 +132,7 @@ class LiveFragment : Fragment(), LiveGridTabSwitchFocusHost, BackPressHandler, L
         val showDetail = childFragmentManager.backStackEntryCount > 0
         b.detailContainer.visibility = if (showDetail) View.VISIBLE else View.GONE
         b.tabLayout.visibility = if (showDetail) View.GONE else View.VISIBLE
+        b.btnLiveSaved.visibility = b.tabLayout.visibility
         b.viewPager.visibility = if (showDetail) View.GONE else View.VISIBLE
         return showDetail
     }
@@ -160,6 +195,9 @@ class LiveFragment : Fragment(), LiveGridTabSwitchFocusHost, BackPressHandler, L
             val tabStrip = tabLayout.getChildAt(0) as? ViewGroup ?: return@postIfAlive
             for (i in 0 until tabStrip.childCount) {
                 tabStrip.getChildAt(i).setOnKeyListener { _, keyCode, event ->
+                    if (i == 0 && event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        return@setOnKeyListener b.btnLiveSaved.requestFocus()
+                    }
                     if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                         focusCurrentPageFirstCardFromTab()
                         return@setOnKeyListener true
@@ -246,7 +284,7 @@ class LiveFragment : Fragment(), LiveGridTabSwitchFocusHost, BackPressHandler, L
         val scheme = BiliClient.prefs.mainBackFocusScheme
 
         // Tab strip is a navigation layer: Back should always return to the left sidebar.
-        if (b.tabLayout.hasFocus()) {
+        if (b.tabLayout.hasFocus() || b.btnLiveSaved.hasFocus()) {
             return (activity as? SidebarFocusHost)?.requestFocusSidebarSelectedNav() == true
         }
 

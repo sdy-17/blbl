@@ -2,126 +2,137 @@ package blbl.cat3399.core.emote
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.collection.LruCache
+import blbl.cat3399.core.image.imageSampleSize
+import blbl.cat3399.core.image.normalizeImageUrl
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object EmoteBitmapLoader {
     private const val TAG = "EmoteBitmapLoader"
-
+    private const val PIXELS = 256L * 256
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val slots = Semaphore(2)
     private val lock = Any()
+    private val requests = EmoteRequests<Bitmap>()
+    private val heapBytes = Runtime.getRuntime().maxMemory()
+    private val cache = object : LruCache<String, Bitmap>(emoteCacheBytes(heapBytes)) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
 
-    private val cache =
-        object : LruCache<String, Bitmap>(maxCacheBytes()) {
-            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    fun trimMemory(background: Boolean) {
+        synchronized(lock) {
+            if (background) cache.evictAll() else cache.trimToSize(cache.size() / 2)
         }
-
-    private val inFlight: ConcurrentHashMap<String, Job> = ConcurrentHashMap()
-    private val waiters: ConcurrentHashMap<String, MutableList<(Bitmap?) -> Unit>> = ConcurrentHashMap()
+    }
 
     fun getCached(url: String): Bitmap? {
-        val normalized = normalizeImageUrl(url) ?: return null
-        if (normalized.isBlank()) return null
-        synchronized(lock) {
-            return cache.get(normalized)
-        }
+        val key = normalizeImageUrl(url) ?: return null
+        return synchronized(lock) { cache.get(key) }
     }
 
-    fun prefetch(url: String?) {
-        val normalized = normalizeImageUrl(url) ?: return
-        load(normalized) { /* no-op */ }
-    }
+    fun prefetch(url: String?) = request(url, null)
 
-    fun load(url: String, onResult: (Bitmap?) -> Unit) {
-        val normalized = normalizeImageUrl(url)
-        if (normalized == null || normalized.isBlank()) {
-            onResult(null)
+    fun load(url: String, onResult: (Bitmap?) -> Unit) = request(url, onResult)
+
+    private fun request(url: String?, callback: ((Bitmap?) -> Unit)?) {
+        val key = normalizeImageUrl(url)
+        if (key == null) {
+            callback?.invoke(null)
             return
         }
-
-        synchronized(lock) {
-            val cached = cache.get(normalized)
-            if (cached != null) {
-                onResult(cached)
-                return
-            }
+        val cached: Bitmap?
+        val decision = synchronized(lock) {
+            cached = cache.get(key)
+            if (cached != null) EmoteRequestResult.IMMEDIATE
+            else requests.enqueue(key, callback, SystemClock.elapsedRealtime())
         }
-
-        // Deduplicate in-flight requests and fan-out results to all waiters.
-        //
-        // Avoid ConcurrentHashMap.compute(...) here: on Android 5.1, java.util.function.* is missing
-        // and Kotlin's SAM adapter for BiFunction can crash with NoClassDefFoundError.
-        synchronized(lock) {
-            val list = waiters[normalized]
-            if (list != null) {
-                list.add(onResult)
-            } else {
-                waiters[normalized] = mutableListOf(onResult)
-            }
-
-            if (inFlight[normalized]?.isActive == true) return
-
-            val job =
-                scope.launch {
-                    val bmp =
-                        runCatching {
-                            val bytes = withContext(Dispatchers.IO) { BiliClient.getBytes(normalized) }
-                            withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                        }.onFailure { t ->
-                            AppLog.w(TAG, "load failed url=$normalized", t)
-                        }.getOrNull()
-
-                    if (bmp != null) {
-                        synchronized(lock) {
-                            cache.put(normalized, bmp)
-                        }
-                    }
-
-                    val callbacks =
-                        synchronized(lock) {
-                            val out = waiters.remove(normalized).orEmpty().toList()
-                            inFlight.remove(normalized)
-                            out
-                        }
-                    callbacks.forEach { cb ->
-                        runCatching { cb(bmp) }
-                    }
-                }
-
-            inFlight[normalized] = job
+        when (decision) {
+            EmoteRequestResult.IMMEDIATE -> callback?.invoke(cached)
+            EmoteRequestResult.JOINED -> Unit
+            EmoteRequestResult.START -> scope.launch { fetch(key) }
         }
     }
 
-    private fun normalizeImageUrl(url: String?): String? {
-        val raw = url?.trim().takeIf { !it.isNullOrBlank() } ?: return null
-        if (raw.startsWith("//")) return "https:$raw"
-        if (!raw.startsWith("http://")) return raw
-
-        val host = raw.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
-        val isBiliCdn =
-            host == "hdslb.com" ||
-                host.endsWith(".hdslb.com") ||
-                host == "bilibili.com" ||
-                host.endsWith(".bilibili.com") ||
-                host == "bilivideo.com" ||
-                host.endsWith(".bilivideo.com") ||
-                host == "bilivideo.cn" ||
-                host.endsWith(".bilivideo.cn")
-        return if (isBiliCdn) raw.replaceFirst("http://", "https://") else raw
+    private suspend fun fetch(key: String) {
+        var result: Bitmap? = null
+        try {
+            result = slots.withPermit {
+                val bytes = BiliClient.getBytes(key, maxBytes = emoteDownloadLimit(heapBytes))
+                withContext(Dispatchers.Default) { decodeSampled(bytes) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "load failed error=${e.javaClass.simpleName}")
+        } catch (_: OutOfMemoryError) {
+            trimMemory(background = true)
+            AppLog.w(TAG, "insufficient bitmap memory")
+        } finally {
+            val callbacks = synchronized(lock) {
+                result?.let { if (it.allocationByteCount <= emoteCacheBytes(heapBytes)) cache.put(key, it) }
+                requests.finish(key, result == null, SystemClock.elapsedRealtime())
+            }
+            callbacks.forEach { callback -> runCatching { callback(result) } }
+        }
     }
 
-    private fun maxCacheBytes(): Int {
-        val maxMemory = Runtime.getRuntime().maxMemory().toInt()
-        // Keep this smaller than ImageLoader's cache; emotes are numerous.
-        return (maxMemory / 32).coerceAtLeast(2 * 1024 * 1024)
+    private fun decodeSampled(bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        options.inSampleSize = imageSampleSize(options.outWidth, options.outHeight, PIXELS)
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+}
+
+internal fun emoteCacheBytes(heap: Long) =
+    (heap / 32).coerceIn(512L * 1024, 8L * 1024 * 1024).toInt()
+
+internal fun emoteDownloadLimit(heap: Long) =
+    (heap / 128).coerceIn(256L * 1024, 2L * 1024 * 1024).toInt()
+
+internal enum class EmoteRequestResult { START, JOINED, IMMEDIATE }
+
+/** Guarded by the loader lock together with the bitmap cache. Prefetch never registers a waiter. */
+internal class EmoteRequests<T> {
+    private val pending = HashMap<String, MutableList<(T?) -> Unit>>()
+    private val retryAt = LinkedHashMap<String, Long>()
+    private var waiters = 0
+
+    fun enqueue(key: String, callback: ((T?) -> Unit)?, nowMs: Long): EmoteRequestResult {
+        if ((retryAt[key] ?: 0L) > nowMs || (callback != null && waiters >= 1024)) return EmoteRequestResult.IMMEDIATE
+        val existing = pending[key]
+        // Leave capacity for visible text even in a dense stream of danmaku.
+        val limit = if (callback == null) 24 else 96
+        if (existing == null && pending.size >= limit) return EmoteRequestResult.IMMEDIATE
+        val listeners = existing ?: ArrayList<(T?) -> Unit>().also { pending[key] = it }
+        if (callback != null) {
+            listeners.add(callback)
+            waiters++
+        }
+        return if (existing == null) EmoteRequestResult.START else EmoteRequestResult.JOINED
+    }
+
+    fun finish(key: String, failed: Boolean, nowMs: Long): List<(T?) -> Unit> {
+        val listeners = pending.remove(key).orEmpty()
+        waiters -= listeners.size
+        retryAt.remove(key)
+        if (failed) {
+            // The renderer can ask for the same unavailable URL on every frame.
+            retryAt[key] = nowMs + 15_000L
+            if (retryAt.size > 128) retryAt.remove(retryAt.keys.first())
+        }
+        return listeners
     }
 }

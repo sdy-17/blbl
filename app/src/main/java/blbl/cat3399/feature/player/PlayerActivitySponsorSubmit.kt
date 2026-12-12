@@ -8,12 +8,12 @@ import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.popup.AppPopup
+import blbl.cat3399.databinding.ViewPlayerSponsorSubmitPanelBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.max
 
 private const val SPONSOR_SUBMIT_TAG = "PlayerSponsorSubmit"
@@ -36,13 +36,17 @@ private val SPONSOR_SUBMIT_CATEGORY_OPTIONS =
         SponsorSubmitCategoryOption("filler", "离题/填充"),
     )
 
-internal fun PlayerActivity.initSponsorSubmitPanel() {
+private fun PlayerActivity.ensureSponsorSubmitPanel(): ViewPlayerSponsorSubmitPanelBinding {
+    sponsorSubmitBinding?.let { return it }
+    // The stub retains the same scaled inflater and constraints as the rest of the player.
+    val panel = ViewPlayerSponsorSubmitPanelBinding.bind(binding.sponsorSubmitStub.inflate())
+    sponsorSubmitBinding = panel
     binding.sponsorSubmitScrim.setOnClickListener { hideSponsorSubmitPanel(restorePlayback = true) }
-    binding.sponsorSubmitPanel.setOnClickListener { focusSponsorSubmitTimeline() }
-    binding.btnSponsorSubmitClose.setOnClickListener { hideSponsorSubmitPanel(restorePlayback = true) }
-    binding.btnSponsorSubmitDelete.setOnClickListener { enterSponsorSubmitDeleteMode() }
-    binding.btnSponsorSubmitUpload.setOnClickListener { showSponsorSubmitCategoryPicker() }
-    binding.sponsorSubmitThumbnails.setFrameLoader(
+    panel.root.setOnClickListener { focusSponsorSubmitTimeline() }
+    panel.btnSponsorSubmitClose.setOnClickListener { hideSponsorSubmitPanel(restorePlayback = true) }
+    panel.btnSponsorSubmitDelete.setOnClickListener { enterSponsorSubmitDeleteMode() }
+    panel.btnSponsorSubmitUpload.setOnClickListener { showSponsorSubmitCategoryPicker() }
+    panel.sponsorSubmitThumbnails.setFrameLoader(
         scope = lifecycleScope,
         loader = { timeSec ->
             val shot = currentVideoShot ?: return@setFrameLoader null
@@ -50,13 +54,13 @@ internal fun PlayerActivity.initSponsorSubmitPanel() {
             shot.getSpriteFrame(timeSec, cache)
         },
     )
-    binding.sponsorSubmitTimeline.setTouchCallbacks(
+    panel.sponsorSubmitTimeline.setTouchCallbacks(
         onCursorChanged = { timeMs, _ -> moveSponsorSubmitCursorTo(timeMs, loadThumbnails = true) },
         onMarkerDragStarted = { marker -> selectSponsorSubmitMarker(marker, loadThumbnails = false) },
         onMarkerDragged = { marker, timeMs, finished -> dragSponsorSubmitMarker(marker, timeMs, finished) },
         onMarkerClicked = { marker -> clickSponsorSubmitMarker(marker) },
     )
-    binding.sponsorSubmitThumbnails.setTouchCallbacks(
+    panel.sponsorSubmitThumbnails.setTouchCallbacks(
         onThumbnailScrubbed = { timeMs, finished ->
             if (
                 moveSponsorSubmitCursorTo(
@@ -71,13 +75,14 @@ internal fun PlayerActivity.initSponsorSubmitPanel() {
         },
         onThumbnailClicked = { timeMs -> clickSponsorSubmitThumbnail(timeMs) },
     )
-    updateSponsorSubmitPanelUi(loadThumbnails = false)
+    return panel
 }
 
 internal fun PlayerActivity.isSponsorSubmitPanelVisible(): Boolean =
-    binding.sponsorSubmitPanel.visibility == View.VISIBLE
+    sponsorSubmitBinding?.root?.visibility == View.VISIBLE
 
 internal fun PlayerActivity.openSponsorSubmitPanel() {
+    if (isSponsorSubmitPanelVisible()) return
     val engine = player
     if (engine == null) {
         AppToast.show(this, "播放器未就绪")
@@ -91,6 +96,7 @@ internal fun PlayerActivity.openSponsorSubmitPanel() {
         return
     }
 
+    val panel = ensureSponsorSubmitPanel()
     hideBottomCardPanel(finalizeOverlaySession = false)
     if (isSettingsPanelVisible()) hideSettingsPanel()
     if (isCommentsPanelVisible()) hideCommentsPanel()
@@ -105,14 +111,15 @@ internal fun PlayerActivity.openSponsorSubmitPanel() {
     autoHideJob?.cancel()
     hideVideoShotPreviewNow()
     binding.sponsorSubmitScrim.visibility = View.VISIBLE
-    binding.sponsorSubmitPanel.visibility = View.VISIBLE
-    binding.sponsorSubmitTimeline.post { focusSponsorSubmitTimeline() }
+    panel.root.visibility = View.VISIBLE
+    panel.sponsorSubmitTimeline.post { focusSponsorSubmitTimeline() }
     updateSponsorSubmitPanelUi(loadThumbnails = true)
     AppLog.i(SPONSOR_SUBMIT_TAG, "open bvid=$bvid cid=$cid pos=${position}ms duration=${duration}ms")
 }
 
 internal fun PlayerActivity.hideSponsorSubmitPanel(restorePlayback: Boolean) {
-    if (!isSponsorSubmitPanelVisible()) return
+    val panel = sponsorSubmitBinding ?: return
+    if (panel.root.visibility != View.VISIBLE) return
     val state = sponsorSubmitPanelState
     val shouldResume = restorePlayback && state.wasPlayingBeforeOpen
 
@@ -124,14 +131,15 @@ internal fun PlayerActivity.hideSponsorSubmitPanel(restorePlayback: Boolean) {
     state.movingMarkerId = null
 
     binding.sponsorSubmitScrim.visibility = View.GONE
-    binding.sponsorSubmitPanel.visibility = View.GONE
-    binding.sponsorSubmitThumbnails.clearThumbnails()
+    panel.root.visibility = View.GONE
+    panel.sponsorSubmitThumbnails.clearThumbnails()
     setControlsVisible(true)
     if (shouldResume) {
         player?.play()
         restartAutoHideTimer()
     }
     binding.root.post {
+        if (isFinishing || isDestroyed || isOverlayPanelVisible()) return@post
         when {
             binding.btnSponsorSubmit.requestSponsorSubmitFocusIfUsable() -> Unit
             binding.btnPlayPause.requestSponsorSubmitFocusIfUsable() -> Unit
@@ -141,7 +149,8 @@ internal fun PlayerActivity.hideSponsorSubmitPanel(restorePlayback: Boolean) {
 }
 
 internal fun PlayerActivity.dispatchSponsorSubmitPanelKey(event: KeyEvent): Boolean {
-    if (!isSponsorSubmitPanelVisible()) return false
+    val panel = sponsorSubmitBinding ?: return false
+    if (panel.root.visibility != View.VISIBLE) return false
     val keyCode = event.keyCode
     if (!isSponsorSubmitHandledKey(keyCode)) return true
     if (event.action == KeyEvent.ACTION_UP) {
@@ -182,7 +191,7 @@ internal fun PlayerActivity.dispatchSponsorSubmitPanelKey(event: KeyEvent): Bool
         KeyEvent.KEYCODE_DPAD_RIGHT,
         -> {
             val direction = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-            if (binding.sponsorSubmitButtonRow.hasFocus() && state.mode == SponsorSubmitInteractionMode.MARK) {
+            if (panel.sponsorSubmitButtonRow.hasFocus() && state.mode == SponsorSubmitInteractionMode.MARK) {
                 moveSponsorSubmitButtonFocus(direction)
             } else {
                 moveSponsorSubmitCursor(direction = direction, fast = event.repeatCount > 0)
@@ -217,29 +226,32 @@ private fun isSponsorSubmitConfirmKey(keyCode: Int): Boolean =
         else -> false
     }
 
-private fun PlayerActivity.hasSponsorSubmitFocusedButton(): Boolean =
-    when (currentFocus) {
-        binding.btnSponsorSubmitUpload,
-        binding.btnSponsorSubmitDelete,
-        binding.btnSponsorSubmitClose,
+private fun PlayerActivity.hasSponsorSubmitFocusedButton(): Boolean {
+    val panel = sponsorSubmitBinding ?: return false
+    return when (currentFocus) {
+        panel.btnSponsorSubmitUpload,
+        panel.btnSponsorSubmitDelete,
+        panel.btnSponsorSubmitClose,
         -> true
         else -> false
     }
+}
 
 private fun PlayerActivity.performSponsorSubmitFocusedButton(): Boolean {
+    val panel = sponsorSubmitBinding ?: return false
     val focused = currentFocus
     return when (focused) {
-        binding.btnSponsorSubmitUpload -> {
-            if (!binding.btnSponsorSubmitUpload.isEnabled) return false
+        panel.btnSponsorSubmitUpload -> {
+            if (!panel.btnSponsorSubmitUpload.isEnabled) return false
             showSponsorSubmitCategoryPicker()
             true
         }
-        binding.btnSponsorSubmitDelete -> {
-            if (!binding.btnSponsorSubmitDelete.isEnabled) return false
+        panel.btnSponsorSubmitDelete -> {
+            if (!panel.btnSponsorSubmitDelete.isEnabled) return false
             enterSponsorSubmitDeleteMode()
             true
         }
-        binding.btnSponsorSubmitClose -> {
+        panel.btnSponsorSubmitClose -> {
             hideSponsorSubmitPanel(restorePlayback = true)
             true
         }
@@ -545,6 +557,7 @@ private fun PlayerActivity.resolveSponsorSubmitDurationMs(): Long =
         ?: 0L
 
 private fun PlayerActivity.updateSponsorSubmitPanelUi(loadThumbnails: Boolean) {
+    val panel = sponsorSubmitBinding ?: return
     val state = sponsorSubmitPanelState
     val duration = resolveSponsorSubmitDurationMs()
     val markers = state.draft.orderedMarkers()
@@ -554,22 +567,22 @@ private fun PlayerActivity.updateSponsorSubmitPanelUi(loadThumbnails: Boolean) {
             SponsorSubmitInteractionMode.DELETE -> state.selectedMarkerId
             SponsorSubmitInteractionMode.MOVE -> state.movingMarkerId
         }
-    binding.sponsorSubmitTimeline.setState(
+    panel.sponsorSubmitTimeline.setState(
         durationMs = duration,
         cursorMs = state.cursorMs,
         markers = markers,
         selectedMarkerId = selectedMarkerId,
         movingMarkerId = state.movingMarkerId,
     )
-    binding.tvSponsorSubmitStatus.text = buildSponsorSubmitStatusText(duration)
+    panel.tvSponsorSubmitStatus.text = buildSponsorSubmitStatusText(duration)
 
     val hasCompleteSegment = state.draft.completeSegments().isNotEmpty()
     val hasAnyMarker = state.draft.hasAnyMarker()
-    binding.btnSponsorSubmitUpload.setSponsorSubmitEnabled(hasCompleteSegment && !state.submitting)
-    binding.btnSponsorSubmitDelete.setSponsorSubmitEnabled(hasAnyMarker && !state.submitting)
-    binding.btnSponsorSubmitClose.setSponsorSubmitEnabled(true)
+    panel.btnSponsorSubmitUpload.setSponsorSubmitEnabled(hasCompleteSegment && !state.submitting)
+    panel.btnSponsorSubmitDelete.setSponsorSubmitEnabled(hasAnyMarker && !state.submitting)
+    panel.btnSponsorSubmitClose.setSponsorSubmitEnabled(true)
 
-    if (binding.sponsorSubmitButtonRow.hasFocus() && currentFocus?.isEnabled != true) {
+    if (panel.sponsorSubmitButtonRow.hasFocus() && currentFocus?.isEnabled != true) {
         focusSponsorSubmitDefaultButton()
     }
     if (loadThumbnails) updateSponsorSubmitThumbnails() else updateSponsorSubmitThumbnailAspect()
@@ -598,73 +611,63 @@ private fun PlayerActivity.buildSponsorSubmitStatusText(durationMs: Long): Strin
 }
 
 private fun PlayerActivity.updateSponsorSubmitThumbnailAspect() {
+    val panel = sponsorSubmitBinding ?: return
     val shot = currentVideoShot
     val width = currentVideoContentWidth ?: shot?.fallbackAspectWidth ?: 16
     val height = currentVideoContentHeight ?: shot?.fallbackAspectHeight ?: 9
-    binding.sponsorSubmitThumbnails.setContentAspectRatio(width, height)
+    panel.sponsorSubmitThumbnails.setContentAspectRatio(width, height)
 }
 
 private fun PlayerActivity.updateSponsorSubmitThumbnails() {
+    val panel = sponsorSubmitBinding ?: return
     updateSponsorSubmitThumbnailAspect()
     val shot = currentVideoShot
     val cache = videoShotImageCache
     if (shot == null || cache == null || shot.times.isEmpty()) {
-        binding.sponsorSubmitThumbnails.clearThumbnails()
+        panel.sponsorSubmitThumbnails.clearThumbnails()
         return
     }
 
     val cursorSec = (sponsorSubmitPanelState.cursorMs / 1000L).toInt().coerceAtLeast(0)
-    val centerIndex = shot.times.closestIndexTo(cursorSec)
-    binding.sponsorSubmitThumbnails.setThumbnailTimes(
+    val centerIndex = closestPreviewIndex(shot.times, cursorSec)
+    panel.sponsorSubmitThumbnails.setThumbnailTimes(
         timesSec = shot.times,
         selectedIndex = centerIndex,
         durationMs = resolveSponsorSubmitDurationMs(),
     )
 }
 
-private fun List<Int>.closestIndexTo(target: Int): Int {
-    if (isEmpty()) return 0
-    var bestIndex = 0
-    var bestDistance = Int.MAX_VALUE
-    for (i in indices) {
-        val distance = abs(this[i] - target)
-        if (distance < bestDistance) {
-            bestDistance = distance
-            bestIndex = i
-        }
-    }
-    return bestIndex
-}
-
 private fun PlayerActivity.focusSponsorSubmitTimeline(): Boolean =
-    binding.sponsorSubmitTimeline.requestSponsorSubmitFocusIfUsable()
+    sponsorSubmitBinding?.sponsorSubmitTimeline?.requestSponsorSubmitFocusIfUsable() == true
 
 private fun PlayerActivity.focusSponsorSubmitDefaultButton() {
+    val panel = sponsorSubmitBinding ?: return
     val target =
         when {
-            binding.btnSponsorSubmitUpload.isEnabled -> binding.btnSponsorSubmitUpload
-            binding.btnSponsorSubmitDelete.isEnabled -> binding.btnSponsorSubmitDelete
-            else -> binding.btnSponsorSubmitClose
+            panel.btnSponsorSubmitUpload.isEnabled -> panel.btnSponsorSubmitUpload
+            panel.btnSponsorSubmitDelete.isEnabled -> panel.btnSponsorSubmitDelete
+            else -> panel.btnSponsorSubmitClose
         }
     target.post { target.requestSponsorSubmitFocusIfUsable() }
 }
 
 private fun PlayerActivity.moveSponsorSubmitButtonFocus(direction: Int) {
+    val panel = sponsorSubmitBinding ?: return
     val buttons =
         listOf(
-            binding.btnSponsorSubmitUpload,
-            binding.btnSponsorSubmitDelete,
-            binding.btnSponsorSubmitClose,
+            panel.btnSponsorSubmitUpload,
+            panel.btnSponsorSubmitDelete,
+            panel.btnSponsorSubmitClose,
         ).filter { it.visibility == View.VISIBLE && it.isEnabled }
     if (buttons.isEmpty()) return
-    val currentIndex = buttons.indexOf(currentFocus).takeIf { it >= 0 } ?: buttons.indexOf(binding.btnSponsorSubmitClose).takeIf { it >= 0 } ?: 0
+    val currentIndex = buttons.indexOf(currentFocus).takeIf { it >= 0 } ?: buttons.indexOf(panel.btnSponsorSubmitClose).takeIf { it >= 0 } ?: 0
     val next = buttons[(currentIndex + direction).coerceIn(0, buttons.lastIndex)]
     next.requestSponsorSubmitFocusIfUsable()
 }
 
 private fun View.requestSponsorSubmitFocusIfUsable(): Boolean {
     if (!isAttachedToWindow) return false
-    if (visibility != View.VISIBLE) return false
+    if (!isShown) return false
     if (!isEnabled) return false
     if (!isFocusable) return false
     return requestFocus()
@@ -676,6 +679,7 @@ private fun View.setSponsorSubmitEnabled(enabled: Boolean) {
 }
 
 private fun PlayerActivity.showSponsorSubmitCategoryPicker() {
+    val panel = sponsorSubmitBinding ?: return
     if (sponsorSubmitPanelState.draft.completeSegments().isEmpty()) {
         updateSponsorSubmitPanelUi(loadThumbnails = false)
         return
@@ -691,7 +695,7 @@ private fun PlayerActivity.showSponsorSubmitCategoryPicker() {
             binding.root.post {
                 when {
                     restoreFocusView?.requestSponsorSubmitFocusIfUsable() == true -> Unit
-                    binding.btnSponsorSubmitUpload.requestSponsorSubmitFocusIfUsable() -> Unit
+                    panel.btnSponsorSubmitUpload.requestSponsorSubmitFocusIfUsable() -> Unit
                     else -> focusSponsorSubmitTimeline()
                 }
             }
@@ -699,7 +703,7 @@ private fun PlayerActivity.showSponsorSubmitCategoryPicker() {
         onRestoreFocus = onRestoreFocus@{
             if (!isSponsorSubmitPanelVisible()) return@onRestoreFocus false
             restoreFocusView?.requestSponsorSubmitFocusIfUsable()
-                ?: binding.btnSponsorSubmitUpload.requestSponsorSubmitFocusIfUsable()
+                ?: panel.btnSponsorSubmitUpload.requestSponsorSubmitFocusIfUsable()
         },
     ) { index, _ ->
         val category = SPONSOR_SUBMIT_CATEGORY_OPTIONS.getOrNull(index) ?: return@singleChoice

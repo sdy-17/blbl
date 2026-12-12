@@ -80,16 +80,41 @@ class AppPrefs(context: Context) {
             prefs.edit().putString(KEY_STARTUP_PAGE, v).apply()
         }
 
+    private val searchTabsKey get() = "tabs:$searchProfile"
+
     var customPageConfig: CustomPageConfig
-        get() = CustomPageConfigStore.parse(prefs.getString(KEY_CUSTOM_PAGE_CONFIG, null))
+        get() {
+            val shared = CustomPageConfigStore.parse(prefs.getString(KEY_CUSTOM_PAGE_CONFIG, null))
+            val saved = CustomPageConfigStore.parse(recentSearches.getString(searchTabsKey, null))
+            return ProfileSearchTabs.merge(shared, saved)
+        }
         set(value) {
             val normalized = CustomPageConfigStore.normalize(value)
-            if (!normalized.enabled && normalized.tabs.isEmpty()) {
+            val shared = ProfileSearchTabs.shared(normalized)
+            if (shared.tabs.size == normalized.tabs.size) {
+                recentSearches.edit().remove(searchTabsKey).apply()
+            } else {
+                recentSearches.edit().putString(searchTabsKey, CustomPageConfigStore.serialize(normalized)).apply()
+            }
+            if (!shared.enabled && shared.tabs.isEmpty()) {
                 prefs.edit().remove(KEY_CUSTOM_PAGE_CONFIG).apply()
             } else {
-                prefs.edit().putString(KEY_CUSTOM_PAGE_CONFIG, CustomPageConfigStore.serialize(normalized)).apply()
+                prefs.edit().putString(KEY_CUSTOM_PAGE_CONFIG, CustomPageConfigStore.serialize(shared)).apply()
             }
         }
+
+    internal fun migrateLegacySearchTabs(singleProfile: Boolean) {
+        val raw = prefs.getString(KEY_CUSTOM_PAGE_CONFIG, null) ?: return
+        val layout = CustomPageConfigStore.parse(raw)
+        val shared = ProfileSearchTabs.shared(layout)
+        if (layout == shared) return
+        // A legacy layout on a shared TV has no reliable search owner. Preserve it privately.
+        val key = if (singleProfile) searchTabsKey else "unassigned:${UUID.randomUUID()}"
+        val existing = CustomPageConfigStore.parse(recentSearches.getString(key, null))
+        val merged = ProfileSearchTabs.importLayout(layout, existing)
+        recentSearches.edit().putString(key, CustomPageConfigStore.serialize(merged)).apply()
+        prefs.edit().putString(KEY_CUSTOM_PAGE_CONFIG, CustomPageConfigStore.serialize(shared)).apply()
+    }
 
     var mainHomeVisibleTabs: List<String>
         get() = loadStringList(KEY_MAIN_HOME_VISIBLE_TABS)
@@ -182,6 +207,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getLong(KEY_BUVID_ACTIVATED_EPOCH_DAY, -1L)
         set(value) = prefs.edit().putLong(KEY_BUVID_ACTIVATED_EPOCH_DAY, value).apply()
 
+    // Device-local consent, excluded from configuration exports and cloud backup.
+    var coverCacheEnabled: Boolean
+        get() = recentSearches.getBoolean("public_cover_disk_cache", false)
+        set(value) = recentSearches.edit().putBoolean("public_cover_disk_cache", value).apply()
+
     var imageQuality: String
         get() = prefs.getString(KEY_IMAGE_QUALITY, "medium") ?: "medium"
         set(value) = prefs.edit().putString(KEY_IMAGE_QUALITY, value).apply()
@@ -209,6 +239,20 @@ class AppPrefs(context: Context) {
     var danmakuAllowSpecial: Boolean
         get() = prefs.getBoolean(KEY_DANMAKU_ALLOW_SPECIAL, true)
         set(value) = prefs.edit().putBoolean(KEY_DANMAKU_ALLOW_SPECIAL, value).apply()
+
+    // User-entered phrases are private to one local profile and excluded from settings exports.
+    private val localDanmaku by lazy { appContext.getSharedPreferences("blbl_danmaku_filters", Context.MODE_PRIVATE) }
+    var danmakuBlockedKeywords: List<String>
+        get() = loadStringList(blbl.cat3399.core.net.BiliClient.profileKey(), localDanmaku)
+        set(value) = saveStringList(blbl.cat3399.core.net.BiliClient.profileKey(), value, localDanmaku)
+
+    var danmakuMaxVisible: Int
+        get() = prefs.getInt("danmaku_max_visible", 0)
+        set(value) = prefs.edit().putInt("danmaku_max_visible", value).apply()
+
+    var danmakuSubtitleProtection: String
+        get() = prefs.getString("danmaku_subtitle_protection", "off") ?: "off"
+        set(value) = prefs.edit().putString("danmaku_subtitle_protection", value).apply()
 
     var danmakuAiShieldEnabled: Boolean
         get() = prefs.getBoolean(KEY_DANMAKU_AI_ENABLED, false)
@@ -739,7 +783,9 @@ class AppPrefs(context: Context) {
 
     var playerTouchGesturesEnabled: Boolean
         get() {
-            if (!prefs.contains(KEY_PLAYER_TOUCH_GESTURES_ENABLED)) return defaultPlayerTouchGesturesEnabled
+            if (!prefs.contains(KEY_PLAYER_TOUCH_GESTURES_ENABLED)) {
+                return defaultPlayerTouchGesturesEnabled
+            }
             return prefs.getBoolean(KEY_PLAYER_TOUCH_GESTURES_ENABLED, defaultPlayerTouchGesturesEnabled)
         }
         set(value) = prefs.edit().putBoolean(KEY_PLAYER_TOUCH_GESTURES_ENABLED, value).apply()
@@ -826,8 +872,13 @@ class AppPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_PLAYER_OSD_BUTTONS_DETAIL_MIGRATED, true).apply()
         }
 
+    private val shortcutIndex = PlaybackShortcutIndex()
+
+    internal fun shortcutsForKey(keyCode: Int) =
+        shortcutIndex.forKey(prefs.getString(KEY_PLAYER_CUSTOM_SHORTCUTS, null), keyCode)
+
     internal var playerCustomShortcuts: List<PlayerCustomShortcut>
-        get() = PlayerCustomShortcutsStore.parse(prefs.getString(KEY_PLAYER_CUSTOM_SHORTCUTS, null))
+        get() = shortcutIndex.all(prefs.getString(KEY_PLAYER_CUSTOM_SHORTCUTS, null))
         set(value) {
             if (value.isEmpty()) {
                 prefs.edit().remove(KEY_PLAYER_CUSTOM_SHORTCUTS).apply()
@@ -866,9 +917,34 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PGC_EPISODE_ORDER_REVERSED, false)
         set(value) = prefs.edit().putBoolean(KEY_PGC_EPISODE_ORDER_REVERSED, value).apply()
 
+    // Search terms must not move between profiles, backups or diagnostics.
+    private val recentSearches by lazy { appContext.getSharedPreferences("blbl_search_history", Context.MODE_PRIVATE) }
+    private val searchProfile get() = blbl.cat3399.core.net.BiliClient.profileKey()
+
+    internal fun migrateLegacySearchHistory(singleProfile: Boolean) {
+        migrateLegacySearchTabs(singleProfile)
+        val raw = prefs.getString(KEY_SEARCH_HISTORY, null) ?: return
+        // Never assign old multi-user searches to whichever account happens to remain later.
+        val key = if (singleProfile) searchProfile else "unassigned"
+        if (!recentSearches.contains(key)) recentSearches.edit().putString(key, raw).apply()
+        prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+    }
+
     var searchHistory: List<String>
-        get() = loadStringList(KEY_SEARCH_HISTORY)
-        set(value) = saveStringList(KEY_SEARCH_HISTORY, value)
+        get() = loadStringList(searchProfile, recentSearches)
+        set(value) = saveStringList(searchProfile, value, recentSearches)
+
+    var danmakuMergeEnabled: Boolean
+        get() = prefs.getBoolean("danmaku_merge", false)
+        set(value) = prefs.edit().putBoolean("danmaku_merge", value).apply()
+
+    var timelineHeatEnabled: Boolean
+        get() = prefs.getBoolean("timeline_heat", true)
+        set(value) = prefs.edit().putBoolean("timeline_heat", value).apply()
+
+    var privateViewing: Boolean
+        get() = recentSearches.getBoolean("private:$searchProfile", false)
+        set(value) = recentSearches.edit().putBoolean("private:$searchProfile", value).apply()
 
     var gaiaVgateVVoucher: String?
         get() = prefs.getString(KEY_GAIA_VGATE_V_VOUCHER, null)?.trim()?.takeIf { it.isNotBlank() }
@@ -879,6 +955,7 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putLong(KEY_GAIA_VGATE_V_VOUCHER_SAVED_AT_MS, value).apply()
 
     fun addSearchHistory(keyword: String, maxSize: Int = 20) {
+        if (privateViewing) return
         val k = keyword.trim()
         if (k.isBlank()) return
         val old = searchHistory
@@ -893,7 +970,7 @@ class AppPrefs(context: Context) {
     }
 
     fun clearSearchHistory() {
-        prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+        recentSearches.edit().remove(searchProfile).apply()
     }
 
     fun removeSearchHistory(keyword: String) {
@@ -905,7 +982,7 @@ class AppPrefs(context: Context) {
     fun exportConfigSnapshotJson(): JSONObject =
         SharedPreferencesSnapshot.encode(
             prefs = prefs,
-            excludeKeys = CREDENTIAL_KEYS,
+            excludeKeys = CREDENTIAL_KEYS + KEY_SEARCH_HISTORY,
         )
 
     fun exportDiagnosticsSnapshotJson(): JSONObject =
@@ -924,7 +1001,7 @@ class AppPrefs(context: Context) {
         SharedPreferencesSnapshot.replaceAll(
             prefs = prefs,
             root = root,
-            excludeKeys = CREDENTIAL_KEYS,
+            excludeKeys = CREDENTIAL_KEYS + KEY_SEARCH_HISTORY,
         )
 
     fun replaceCredentialsFromSnapshotJson(root: JSONObject) =
@@ -934,8 +1011,8 @@ class AppPrefs(context: Context) {
             includeKeys = CREDENTIAL_KEYS,
         )
 
-    private fun loadStringList(key: String): List<String> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
+    private fun loadStringList(key: String, store: android.content.SharedPreferences = prefs): List<String> {
+        val raw = store.getString(key, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             val out = ArrayList<String>(arr.length())
@@ -947,13 +1024,13 @@ class AppPrefs(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveStringList(key: String, value: List<String>) {
+    private fun saveStringList(key: String, value: List<String>, store: android.content.SharedPreferences = prefs) {
         val arr = JSONArray()
         for (s in value) {
             val v = s.trim()
             if (v.isNotBlank()) arr.put(v)
         }
-        prefs.edit().putString(key, arr.toString()).apply()
+        store.edit().putString(key, arr.toString()).apply()
     }
 
     private fun normalizeStringList(value: List<String>): List<String> {
@@ -1030,6 +1107,7 @@ class AppPrefs(context: Context) {
         const val UI_SCALE_FACTOR_DEFAULT = 1.00f
 
         const val THEME_PRESET_DEFAULT = "default"
+        const val THEME_PRESET_OCEAN = "ocean"
         const val THEME_PRESET_TV_PINK = "tv_pink"
         const val THEME_PRESET_TV_PINK_ILLUSTRATION = "tv_pink_illustration"
 
@@ -1164,6 +1242,7 @@ class AppPrefs(context: Context) {
                 setOf(
                     KEY_BUVID_ACTIVATED_MID,
                     KEY_SEARCH_HISTORY,
+                    KEY_CUSTOM_PAGE_CONFIG,
                 )
 
         // PC browser UA is used to reduce CDN 403 for media resources.
@@ -1389,6 +1468,7 @@ class AppPrefs(context: Context) {
 
         fun normalizeThemePreset(value: String?): String {
             return when (value?.trim()) {
+                THEME_PRESET_OCEAN -> THEME_PRESET_OCEAN
                 THEME_PRESET_TV_PINK -> THEME_PRESET_TV_PINK
                 THEME_PRESET_TV_PINK_ILLUSTRATION -> THEME_PRESET_TV_PINK_ILLUSTRATION
                 else -> THEME_PRESET_DEFAULT

@@ -1,252 +1,75 @@
-name: Publish IjkPlayer Kernel
+name: Verify bundled BiliDeck IjkPlayer kernel
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - app/libs/ijkplayer-cmake-release.aar
+      - app/build.gradle.kts
+      - app/src/main/java/**/engine/IjkPlayer*.kt
+      - .github/workflows/ijkplayer-kernel.yml
+  push:
+    paths:
+      - app/libs/ijkplayer-cmake-release.aar
+      - app/build.gradle.kts
+      - app/src/main/java/**/engine/IjkPlayer*.kt
+      - .github/workflows/ijkplayer-kernel.yml
 
 permissions:
   contents: read
 
-concurrency:
-  group: ijkplayer-kernel-production
-  cancel-in-progress: false
-
 jobs:
-  publish-kernel:
-    name: Validate and publish kernel
+  verify-kernel:
     runs-on: ubuntu-latest
-    env:
-      AAR_PATH: app/libs/ijkplayer-cmake-release.aar
-      KEY_ROOT: blbl/ijkplayer
-      PUBLIC_BASE_URL: https://cat3399.top/blbl/ijkplayer
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET || vars.R2_BUCKET }}
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Validate publish configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "Kernel publishing is only allowed from the main branch; got ${GITHUB_REF}." >&2
-            exit 1
-          fi
-
-          missing=()
-          for name in R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ACCOUNT_ID R2_BUCKET; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
-            fi
-          done
-          if ((${#missing[@]} > 0)); then
-            printf 'Missing required repository secrets/variables: %s\n' "${missing[*]}" >&2
-            exit 1
-          fi
-
-          if [[ ! -s "$AAR_PATH" ]]; then
-            echo "AAR not found or empty: ${AAR_PATH}" >&2
-            exit 1
-          fi
-
-      - name: Install packaging tools
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            binutils curl unzip zip
-
-          if ! command -v aws >/dev/null 2>&1; then
-            aws_install_dir="$(mktemp -d "${RUNNER_TEMP}/aws-cli.XXXXXX")"
-            curl --fail --silent --show-error --location \
-              --output "${aws_install_dir}/awscliv2.zip" \
-              "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip"
-            unzip -q "${aws_install_dir}/awscliv2.zip" -d "$aws_install_dir"
-            sudo "${aws_install_dir}/aws/install"
-            hash -r
-          fi
-
-          aws --version
-
-      - name: Validate and package kernels
-        id: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-
-          work_dir="$(mktemp -d "${RUNNER_TEMP}/ijkplayer-kernel.XXXXXX")"
-          unpack_dir="${work_dir}/aar"
-          dist_dir="${work_dir}/dist"
-          mkdir -p "$unpack_dir" "$dist_dir"
-          unzip -q "$AAR_PATH" -d "$unpack_dir"
-
-          expected_abis=(arm64-v8a armeabi-v7a x86 x86_64)
-          so_files=("$unpack_dir"/jni/*/libijkplayer.so)
-          actual_abis=()
-          for so in "${so_files[@]}"; do
-            actual_abis+=("$(basename "$(dirname "$so")")")
-          done
-          mapfile -t actual_abis < <(printf '%s\n' "${actual_abis[@]}" | sort)
-
-          if [[ "${actual_abis[*]}" != "${expected_abis[*]}" ]]; then
-            echo "Unexpected ABI set in ${AAR_PATH}." >&2
-            echo "Expected: ${expected_abis[*]}" >&2
-            echo "Actual:   ${actual_abis[*]:-(none)}" >&2
-            exit 1
-          fi
-
-          for abi in "${expected_abis[@]}"; do
-            so="${unpack_dir}/jni/${abi}/libijkplayer.so"
-            bytes="$(stat -c '%s' "$so")"
-            if ((bytes < 1000000)); then
-              echo "${abi}: libijkplayer.so is too small (${bytes} bytes)." >&2
-              exit 1
-            fi
-
-            elf_class="$(readelf -h "$so" | awk -F: '/Class:/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')"
-            machine="$(readelf -h "$so" | awk -F: '/Machine:/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')"
-            case "$abi" in
-              arm64-v8a)
-                expected_class="ELF64"
-                expected_machine="AArch64"
-                ;;
-              armeabi-v7a)
-                expected_class="ELF32"
-                expected_machine="ARM"
-                ;;
-              x86_64)
-                expected_class="ELF64"
-                expected_machine="Advanced Micro Devices X86-64"
-                ;;
-              x86)
-                expected_class="ELF32"
-                expected_machine="Intel 80386"
-                ;;
-              *)
-                echo "Unsupported ABI: ${abi}" >&2
-                exit 1
-                ;;
-            esac
-            if [[ "$elf_class" != "$expected_class" || "$machine" != "$expected_machine" ]]; then
-              echo "${abi}: unexpected ELF header (${elf_class}, ${machine})." >&2
-              exit 1
-            fi
-
-            strings "$so" | grep -F -- "--enable-demuxer=dash" >/dev/null
-            strings "$so" | grep -F -- "--enable-libxml2" >/dev/null
-
-            package_dir="${work_dir}/package/${abi}"
-            output_dir="${dist_dir}/${abi}"
-            mkdir -p "$package_dir" "$output_dir"
-            cp "$so" "${package_dir}/libijkplayer.so"
-            TZ=UTC touch -t 198001010000 "${package_dir}/libijkplayer.so"
-            (
-              cd "$package_dir"
-              zip -q -X -9 "${output_dir}/libijkplayer.zip" libijkplayer.so
-            )
-
-            zip_path="${output_dir}/libijkplayer.zip"
-            mapfile -t entries < <(zipinfo -1 "$zip_path")
-            if ((${#entries[@]} != 1)) || [[ "${entries[0]}" != "libijkplayer.so" ]]; then
-              echo "${abi}: ZIP must contain only libijkplayer.so at its root." >&2
-              printf 'Entries: %s\n' "${entries[*]:-(none)}" >&2
-              exit 1
-            fi
-
-            source_hash="$(sha256sum "$so" | awk '{print $1}')"
-            archived_hash="$(unzip -p "$zip_path" libijkplayer.so | sha256sum | awk '{print $1}')"
-            if [[ "$source_hash" != "$archived_hash" ]]; then
-              echo "${abi}: ZIP content hash does not match source SO." >&2
-              exit 1
-            fi
-          done
-
-          (
-            cd "$dist_dir"
-            sha256sum \
-              arm64-v8a/libijkplayer.zip \
-              armeabi-v7a/libijkplayer.zip \
-              x86/libijkplayer.zip \
-              x86_64/libijkplayer.zip \
-              > SHA256SUMS
-            sha256sum "$GITHUB_WORKSPACE/$AAR_PATH" > AAR_SHA256
-          )
-
-          echo "KERNEL_DIST=${dist_dir}" >> "$GITHUB_ENV"
-          echo "dist_dir=${dist_dir}" >> "$GITHUB_OUTPUT"
-
-      - name: Preserve packaged kernels
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: ijkplayer-kernel-${{ github.sha }}
-          path: ${{ steps.package.outputs.dist_dir }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload kernels
-        shell: bash
+          persist-credentials: false
+      - name: Check upstream AAR, JNI bindings, ABIs and 16 KiB ELF alignment
+        shell: python
         run: |
-          set -euo pipefail
+          import hashlib
+          import io
+          import struct
+          from zipfile import ZipFile
 
-          export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
-          export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
-          export AWS_REGION="auto"
-          export AWS_EC2_METADATA_DISABLED="true"
-          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          filename = "app/libs/ijkplayer-cmake-release.aar"
+          # Review the upstream source and JNI compatibility before accepting a replacement AAR.
+          expected_hash = "bb8db505aa08c22c2dba2e0cb7727341197ea2a8a3d80a165c80824226bbd230"
+          with open(filename, "rb") as archive:
+              digest = hashlib.sha256(archive.read()).hexdigest()
+          if digest != expected_hash:
+              raise SystemExit(f"Unexpected AAR SHA-256: {digest}")
 
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-            aws s3 cp \
-              "${KERNEL_DIST}/${abi}/libijkplayer.zip" \
-              "s3://${R2_BUCKET}/${KEY_ROOT}/${abi}/libijkplayer.zip" \
-              --endpoint-url "$endpoint" \
-              --content-type "application/zip" \
-              --cache-control "no-cache, max-age=0" \
-              --only-show-errors
-          done
-
-      - name: Verify public downloads
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          verify_dir="$(mktemp -d "${RUNNER_TEMP}/ijkplayer-public.XXXXXX")"
-          {
-            echo "## IjkPlayer kernel published"
-            echo
-            echo "| ABI | ZIP SHA-256 | Download |"
-            echo "| --- | --- | --- |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-            local_zip="${KERNEL_DIST}/${abi}/libijkplayer.zip"
-            public_zip="${verify_dir}/${abi}.zip"
-            url="${PUBLIC_BASE_URL}/${abi}/libijkplayer.zip"
-            curl --fail --silent --show-error --location \
-              --retry 3 --retry-all-errors \
-              --output "$public_zip" \
-              "${url}?cb=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"
-
-            expected_hash="$(sha256sum "$local_zip" | awk '{print $1}')"
-            actual_hash="$(sha256sum "$public_zip" | awk '{print $1}')"
-            if [[ "$actual_hash" != "$expected_hash" ]]; then
-              echo "${abi}: public download hash mismatch." >&2
-              echo "Expected: ${expected_hash}" >&2
-              echo "Actual:   ${actual_hash}" >&2
-              exit 1
-            fi
-
-            mapfile -t entries < <(zipinfo -1 "$public_zip")
-            if ((${#entries[@]} != 1)) || [[ "${entries[0]}" != "libijkplayer.so" ]]; then
-              echo "${abi}: public ZIP contents are invalid." >&2
-              exit 1
-            fi
-
-            echo "| ${abi} | \`${actual_hash}\` | [download](${url}) |" >> "$GITHUB_STEP_SUMMARY"
-          done
+          abis = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40), "x86": (1, 3), "x86_64": (2, 62)}
+          with ZipFile(filename) as aar:
+              with ZipFile(io.BytesIO(aar.read("classes.jar"))) as classes:
+                  player = classes.read("tv/danmaku/ijk/media/player/IjkMediaPlayer.class")
+                  if not all(method in player for method in [b"loadLibrariesOnce", b"getColorFormatName"]):
+                      raise SystemExit("Missing IjkMediaPlayer Java bindings")
+              expected = {f"jni/{abi}/libijkplayer.so" for abi in abis}
+              if {name for name in aar.namelist() if name.endswith(".so")} != expected:
+                  raise SystemExit("Unexpected native library set")
+              for abi, (bits, machine) in abis.items():
+                  data = aar.read(f"jni/{abi}/libijkplayer.so")
+                  if data[:6] != b"\x7fELF" + bytes([bits, 1]) or struct.unpack_from("<HH", data, 16) != (3, machine):
+                      raise SystemExit(f"{abi}: invalid ELF class or machine")
+                  for marker in [b"JNI_OnLoad", b"_getColorFormatName", b"--enable-demuxer=dash", b"--enable-libxml2"]:
+                      if marker not in data:
+                          raise SystemExit(f"{abi}: missing {marker!r}")
+                  # Both ELF alignment and congruence must permit 16 KiB pages.
+                  is64 = bits == 2
+                  offset = struct.unpack_from("<Q" if is64 else "<I", data, 32 if is64 else 28)[0]
+                  step, count = struct.unpack_from("<HH", data, 54 if is64 else 42)
+                  loads = 0
+                  for i in range(count):
+                      ph = struct.unpack_from("<IIQQQQQQ" if is64 else "<8I", data, offset + i * step)
+                      if ph[0] != 1:  # PT_LOAD
+                          continue
+                      loads += 1
+                      file_offset, address = ph[2:4] if is64 else ph[1:3]
+                      if ph[-1] < 16384 or (file_offset - address) % 16384:
+                          raise SystemExit(f"{abi}: PT_LOAD segment incompatible with 16 KiB pages")
+                  if not loads:
+                      raise SystemExit(f"{abi}: no loadable segments")
+                  print(abi, f"{loads} loadable segments", hashlib.sha256(data).hexdigest())

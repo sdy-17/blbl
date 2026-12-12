@@ -7,6 +7,7 @@ import blbl.cat3399.core.prefs.CustomPageTabConfig
 import blbl.cat3399.feature.category.CategoryZones
 import blbl.cat3399.feature.home.PgcRecommendGridFragment
 import blbl.cat3399.feature.live.LiveGridFragment
+import blbl.cat3399.feature.search.VideoSearchPreset
 import blbl.cat3399.feature.video.VideoGridFragment
 
 data class CustomPageTabOption(
@@ -48,10 +49,12 @@ object CustomPageTabRegistry {
     const val TYPE_CATEGORY_ALL = "category_all"
     const val TYPE_CATEGORY_ZONE = "category_zone"
     const val TYPE_SEARCH_VIDEO = "search_video"
+    const val TYPE_SEARCH_VIDEO_PRESET = "search_video_preset"
     const val TYPE_SEARCH_LIVE = "search_live"
     const val TYPE_SEARCH_CINEMA = "search_cinema"
     const val TYPE_SEARCH_BANGUMI = "search_bangumi"
     const val TYPE_DYNAMIC_VIDEO = "dynamic_video"
+    const val TYPE_CONTINUE = "continue"
     const val TYPE_MY_HISTORY = "my_history"
     const val TYPE_MY_FAV = "my_fav"
     const val TYPE_MY_BANGUMI = "my_bangumi"
@@ -244,6 +247,7 @@ object CustomPageTabRegistry {
             add(CustomPageTabConfig(sourceType = TYPE_DYNAMIC_VIDEO))
             add(CustomPageTabConfig(sourceType = TYPE_LIVE_RECOMMEND))
             add(CustomPageTabConfig(sourceType = TYPE_LIVE_FOLLOWING))
+            add(CustomPageTabConfig(sourceType = TYPE_CONTINUE))
             add(CustomPageTabConfig(sourceType = TYPE_MY_HISTORY))
             add(CustomPageTabConfig(sourceType = TYPE_MY_FAV))
             add(CustomPageTabConfig(sourceType = TYPE_MY_BANGUMI))
@@ -320,6 +324,19 @@ object CustomPageTabRegistry {
                 )
             }
 
+            TYPE_SEARCH_VIDEO_PRESET -> {
+                val (keyword, preset) = VideoSearchPreset.decode(config.sourceKey.orEmpty()) ?: return null
+                val title = preset.title(keyword)
+                Descriptor(
+                    stableKey = stableKeyFor(config),
+                    managerLabel = "搜索-普通视频-$title",
+                    tabTitle = title,
+                    groupKey = GROUP_SEARCH,
+                    itemOrder = 10_000,
+                    createFragment = { VideoGridFragment.newSearch(keyword, preset) },
+                )
+            }
+
             TYPE_SEARCH_VIDEO,
             TYPE_SEARCH_LIVE,
             TYPE_SEARCH_CINEMA,
@@ -374,6 +391,17 @@ object CustomPageTabRegistry {
                     itemOrder = 20,
                     requiresLogin = true,
                     createFragment = { LiveGridFragment.newFollowing() },
+                )
+
+            TYPE_CONTINUE ->
+                Descriptor(
+                    stableKey = TYPE_CONTINUE,
+                    managerLabel = "我的-接着看",
+                    tabTitle = "接着看",
+                    groupKey = GROUP_MY,
+                    itemOrder = 5,
+                    requiresLogin = true,
+                    createFragment = { blbl.cat3399.feature.my.MyToViewFragment.newContinue() },
                 )
 
             TYPE_MY_HISTORY ->

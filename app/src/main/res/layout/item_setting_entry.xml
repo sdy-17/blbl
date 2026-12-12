@@ -9,16 +9,30 @@
     android:background="@drawable/bg_setting_entry"
     android:clickable="true"
     android:focusable="true"
-    android:padding="18dp"
-    android:stateListAnimator="@animator/blbl_focus_scale">
+    android:minHeight="56dp"
+    android:paddingStart="18dp"
+    android:paddingTop="13dp"
+    android:paddingEnd="18dp"
+    android:paddingBottom="13dp">
+
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/column_split"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.56" />
 
     <TextView
         android:id="@+id/tv_title"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginEnd="12dp"
+        android:gravity="center_vertical"
+        android:minHeight="30dp"
         android:textColor="?attr/colorOnSurface"
         android:textSize="18sp"
-        app:layout_constraintEnd_toStartOf="@id/tv_value"
+        android:textStyle="bold"
+        app:layout_constraintEnd_toStartOf="@id/column_split"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
@@ -26,20 +40,34 @@
         android:id="@+id/tv_value"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textColor="?android:attr/textColorSecondary"
+        android:ellipsize="end"
+        android:gravity="end|center_vertical"
+        android:maxLines="4"
+        android:minHeight="30dp"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="16sp"
-        app:layout_constraintBaseline_toBaselineOf="@id/tv_title"
-        app:layout_constraintEnd_toEndOf="parent" />
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_bias="1"
+        app:layout_constraintStart_toStartOf="@id/column_split"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <androidx.constraintlayout.widget.Barrier
+        android:id="@+id/row_bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        app:barrierDirection="bottom"
+        app:constraint_referenced_ids="tv_title,tv_value" />
 
     <TextView
         android:id="@+id/tv_desc"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:textColor="?android:attr/textColorSecondary"
-        android:textSize="14sp"
+        android:textSize="15sp"
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/tv_title" />
+        app:layout_constraintTop_toBottomOf="@id/row_bottom" />
 </androidx.constraintlayout.widget.ConstraintLayout>

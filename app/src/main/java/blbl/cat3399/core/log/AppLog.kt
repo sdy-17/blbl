@@ -12,7 +12,7 @@ import java.util.Date
 import java.util.Locale
 
 object AppLog {
-    private const val PREFIX = "BLBL"
+    private const val PREFIX = "BiliDeck"
     private const val LOG_DIR_NAME = "logs"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -31,7 +31,7 @@ object AppLog {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         writer = FileLogWriter(
             directory = logDir(context),
-            sessionName = "blbl_$timestamp",
+            sessionName = "bilideck_$timestamp",
             scope = scope,
             onFailure = { message, error -> reportFileFailure("AppLog", message, error) },
         )

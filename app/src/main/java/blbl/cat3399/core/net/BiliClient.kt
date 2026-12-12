@@ -52,8 +52,7 @@ object BiliClient {
             get() = code in 200..299
     }
 
-    @Volatile
-    private var wbiKeys: WbiSigner.Keys? = null
+    private val wbiKeys = MetadataCache<WbiSigner.Keys>(12 * 60 * 60L)
 
     fun init(context: Context) {
         prefs = AppPrefs(context.applicationContext)
@@ -140,7 +139,14 @@ object BiliClient {
             }
             .build()
 
+        prefs.migrateLegacySearchHistory(singleProfile = accounts.accounts().size <= 1)
         AppLog.i(TAG, "init ua=${prefs.userAgent.take(48)} cookiesSess=${cookies.hasSessData()}")
+    }
+
+    fun profileKey(): String {
+        if (!cookies.hasSessData() && prefs.appAuthSession == null) return "guest"
+        return cookies.getCookieValue("DedeUserID")?.toLongOrNull()?.takeIf { it > 0 }?.let { "mid:$it" }
+            ?: accounts.activeAccountId() ?: prefs.appAuthSession?.mid?.let { "mid:$it" } ?: "guest"
     }
 
     fun clearLoginSession() {
@@ -166,7 +172,7 @@ object BiliClient {
         noCookies: Boolean = false,
     ): String {
         val res = requestStringResponse(url = url, method = method, headers = headers, body = body, noCookies = noCookies)
-        if (!res.isSuccessful) throw IOException("HTTP ${res.code} ${res.message} body=${res.body.take(200)}")
+        if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
         return res.body
     }
 
@@ -184,10 +190,8 @@ object BiliClient {
             "POST" -> reqBuilder.post(body ?: ByteArray(0).toRequestBody(null))
             else -> error("Unsupported method: $method")
         }
-        val res = clientFor(url, noCookies = noCookies).newCall(reqBuilder.build()).await()
-        res.use { r ->
-            val raw = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
-            return StringResponse(code = r.code, message = r.message, body = raw)
+        return clientFor(url, noCookies = noCookies).newCall(reqBuilder.build()).awaitBody { r ->
+            StringResponse(code = r.code, message = r.message, body = r.body?.string().orEmpty())
         }
     }
 
@@ -208,27 +212,32 @@ object BiliClient {
         return withContext(Dispatchers.Default) { JSONObject(body) }
     }
 
-    suspend fun getBytes(url: String, headers: Map<String, String> = emptyMap(), noCookies: Boolean = false): ByteArray {
+    /** Receive the Set-Cookie headers without buffering an entire HTML document. */
+    internal suspend fun refreshHomepageCookies() {
+        val request = Request.Builder().url("https://www.bilibili.com/").build()
+        apiOkHttp.newCall(request).awaitBody { Unit }
+    }
+
+    suspend fun getBytes(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        noCookies: Boolean = false,
+        maxBytes: Int? = null,
+    ): ByteArray {
         val reqBuilder = Request.Builder().url(url)
         for ((k, v) in headers) reqBuilder.header(k, v)
-        val res = clientFor(url, noCookies = noCookies).newCall(reqBuilder.build()).await()
-        res.use { r ->
-            val bytes = withContext(Dispatchers.IO) { r.body?.bytes() ?: ByteArray(0) }
-            if (!r.isSuccessful) {
-                // Some networks/proxies may return unexpected non-2xx (e.g. 304) while still
-                // attaching a body; prefer using the body when available to avoid breaking flows
-                // like danmaku segment parsing.
-                if (bytes.isNotEmpty()) return bytes
-                throw IOException("HTTP ${r.code} ${r.message}")
-            }
-            return bytes
+        return clientFor(url, noCookies = noCookies).newCall(reqBuilder.build()).awaitBody { r ->
+            // Limited downloads are media assets. Never decode a server's HTML error page.
+            if (!r.isSuccessful && maxBytes != null) throw IOException("HTTP ${r.code}")
+            val bytes = r.body?.let { if (maxBytes != null) it.readLimited(maxBytes) else it.bytes() } ?: ByteArray(0)
+            // Legacy segment endpoints may provide usable data with a non-2xx status.
+            if (!r.isSuccessful && bytes.isEmpty()) throw IOException("HTTP ${r.code}")
+            bytes
         }
     }
 
-    suspend fun ensureWbiKeys(): WbiSigner.Keys {
-        val cached = wbiKeys
+    suspend fun ensureWbiKeys(): WbiSigner.Keys = wbiKeys.get {
         val nowSec = System.currentTimeMillis() / 1000
-        if (cached != null && nowSec - cached.fetchedAtEpochSec < 12 * 60 * 60) return cached
 
         val url = "$BASE/x/web-interface/nav"
         val json = getJson(url)
@@ -238,10 +247,8 @@ object BiliClient {
         val subUrl = wbi.optString("sub_url", "")
         val imgKey = imgUrl.substringAfterLast('/').substringBefore('.')
         val subKey = subUrl.substringAfterLast('/').substringBefore('.')
-        val keys = WbiSigner.Keys(imgKey = imgKey, subKey = subKey, fetchedAtEpochSec = nowSec)
-        wbiKeys = keys
-        AppLog.i(TAG, "ensureWbiKeys imgKey=${imgKey.take(6)} subKey=${subKey.take(6)} isLogin=${data.optBoolean("isLogin")}")
-        return keys
+        if (imgKey.isBlank() || subKey.isBlank()) throw IOException("Missing navigation metadata")
+        WbiSigner.Keys(imgKey = imgKey, subKey = subKey, fetchedAtEpochSec = nowSec)
     }
 
     fun withQuery(url: String, params: Map<String, String>): String {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="up_find_archive">查找投稿</string>
+    <string name="up_more_collections">继续加载合集和系列</string>
+    <string name="up_retry_collections">合集和系列加载失败，点击重试</string>
+    <string name="up_empty_collections">暂无合集和系列</string>
+    <string name="up_unfollow_confirm">确定取消关注「%1$s」吗？</string>
+    <string name="up_unfollow">取消关注</string>
+    <string name="up_retry_section">加载失败，重试</string>
+    <string name="up_more_section">更多视频</string>
+    <string name="dynamic_hold_all">%1$s%2$s，长按打开关注列表</string>
+    <string name="dynamic_hold_creator">%1$s%2$s，长按进入 UP 主页</string>
+    <string name="dynamic_unread">，有新动态</string>
+    <string name="dynamic_creator_posts">查找 %1$s 的投稿</string>
+</resources>

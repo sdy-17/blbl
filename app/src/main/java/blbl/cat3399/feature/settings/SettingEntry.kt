@@ -10,9 +10,15 @@ enum class SettingId(
 ) {
     // 通用设置
     ImageQuality("image_quality"),
+    CoverCache("cover_cache"),
     ThemePreset("theme_preset"),
     ApiSource("api_source"),
     UserAgent("user_agent"),
+    PerformanceMode("performance_mode"),
+    RecommendationRules("recommendation_rules"),
+    PrivateViewing("private_viewing"),
+    DanmakuMerge("danmaku_merge"),
+    TimelineHeat("timeline_heat"),
     Ipv4OnlyEnabled("ipv4_only_enabled"),
     GaiaVgate("gaia_vgate"),
     ClearCache("clear_cache"),
@@ -106,10 +112,9 @@ enum class SettingId(
     PlayerKernelCheck("player_kernel_check"),
     AppVersion("app_version"),
     ProjectUrl("project_url"),
-    QqGroup("qq_group"),
-    LogTag("log_tag"),
+    OpenSource("open_source"),
+    UsageTips("usage_tips"),
     ExportLogs("export_logs"),
-    UploadLogs("upload_logs"),
     AutoUpdateCheckEnabled("auto_update_check_enabled"),
     CheckUpdate("check_update"),
 
@@ -128,4 +133,8 @@ data class SettingEntry(
     val title: String,
     val value: String,
     val desc: String?,
-)
+    val checked: Boolean? = null,
+) {
+    constructor(id: SettingId, title: String, checked: Boolean, desc: String?) :
+        this(id, title, "", desc, checked)
+}

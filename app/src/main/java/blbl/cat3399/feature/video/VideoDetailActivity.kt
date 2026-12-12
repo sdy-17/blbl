@@ -2,12 +2,12 @@ package blbl.cat3399.feature.video
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.ProgressBar
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.GridLayoutManager
@@ -18,6 +18,7 @@ import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.api.BiliApiException
 import blbl.cat3399.core.api.video.VideoDetail
 import blbl.cat3399.core.log.AppLog
+import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.model.VideoTag
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.ActivityStackLimiter
@@ -25,7 +26,6 @@ import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.BaseActivity
 import blbl.cat3399.core.ui.GridSpanPolicy
 import blbl.cat3399.core.ui.Immersive
-import blbl.cat3399.core.ui.ThemeColor
 import blbl.cat3399.core.ui.cloneInUserScale
 import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.core.ui.smoothScrollToPositionStart
@@ -33,6 +33,7 @@ import blbl.cat3399.core.util.parseBangumiRedirectUrl
 import blbl.cat3399.core.util.Format
 import blbl.cat3399.core.ui.popup.AppPopup
 import blbl.cat3399.core.ui.popup.PopupHandle
+import blbl.cat3399.core.ui.popup.PopupHost
 import blbl.cat3399.core.ui.popup.PopupModalSizing
 import blbl.cat3399.databinding.ActivityVideoDetailBinding
 import blbl.cat3399.databinding.IncludeVideoCommentImageViewerContentBinding
@@ -41,17 +42,19 @@ import blbl.cat3399.databinding.ViewVideoCommentsPopupBinding
 import blbl.cat3399.feature.following.UpDetailActivity
 import blbl.cat3399.feature.my.BangumiDetailActivity
 import blbl.cat3399.feature.player.ArchiveTripleActionState
+import blbl.cat3399.feature.player.PlaybackDetailHandoff
+import blbl.cat3399.feature.player.BookmarkStore
 import blbl.cat3399.feature.player.PlayerActivity
 import blbl.cat3399.feature.player.PlayerPlaylistContinuation
 import blbl.cat3399.feature.player.PlayerPlaylistItem
 import blbl.cat3399.feature.player.PlayerPlaylistStore
 import blbl.cat3399.feature.player.VideoCardPlaylistPage
+import blbl.cat3399.feature.player.resolveCurrentVodDurationMsFromDetail
 import blbl.cat3399.feature.player.buildFreshVideoCardPlaylistContinuation
 import blbl.cat3399.feature.player.executeArchiveTripleAction
 import blbl.cat3399.feature.player.parseMultiPagePlaylistFromDetailWithUiCards
 import blbl.cat3399.feature.player.parseVideoCardsToPlaylistParsed
 import blbl.cat3399.feature.player.parseUgcSeasonPlaylistFromDetailWithUiCards
-import blbl.cat3399.feature.player.userMessage
 import blbl.cat3399.feature.tag.TagDetailActivity
 import blbl.cat3399.feature.video.comment.VideoCommentImageViewerController
 import blbl.cat3399.feature.video.comment.VideoCommentImageViewerViews
@@ -70,10 +73,22 @@ class VideoDetailActivity : BaseActivity() {
 
     private lateinit var headerAdapter: VideoDetailHeaderAdapter
     private lateinit var recommendAdapter: VideoCardAdapter
+    private var recommendationCandidates: List<VideoCard> = emptyList()
     private lateinit var concatAdapter: ConcatAdapter
 
     private var loadJob: Job? = null
     private var requestToken: Int = 0
+    private var detailReady = false
+    private var relatedLoading = false
+    private var relatedFailed = false
+    private var playback = VideoDetailPlayback()
+    private var initialCardProgress: VideoDetailCardProgress? = null
+    private var watchProfile: String? = null
+    private var multiPage = false
+    private var watchJob: Job? = null
+    private var watchLaterJob: Job? = null
+    private var addedForProfile: String? = null
+    private var handledKey: Int? = null
 
     private var bvid: String = ""
     private var cid: Long? = null
@@ -126,6 +141,7 @@ class VideoDetailActivity : BaseActivity() {
         cid = intent.getLongExtra(EXTRA_CID, -1L).takeIf { it > 0L }
         aid = intent.getLongExtra(EXTRA_AID, -1L).takeIf { it > 0L }
         playlistToken = intent.getStringExtra(EXTRA_PLAYLIST_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
+        playlistToken?.let(PlayerPlaylistStore::acquire)
         playlistIndex = intent.getIntExtra(EXTRA_PLAYLIST_INDEX, -1).takeIf { it >= 0 }
 
         title = intent.getStringExtra(EXTRA_TITLE)?.trim()?.takeIf { it.isNotBlank() }
@@ -133,63 +149,47 @@ class VideoDetailActivity : BaseActivity() {
         ownerName = intent.getStringExtra(EXTRA_OWNER_NAME)?.trim()?.takeIf { it.isNotBlank() }
         ownerAvatar = intent.getStringExtra(EXTRA_OWNER_AVATAR)?.trim()?.takeIf { it.isNotBlank() }
         ownerMid = intent.getLongExtra(EXTRA_OWNER_MID, -1L).takeIf { it > 0L }
+        if (savedInstanceState == null) {
+            initialCardProgress = intent.getStringExtra(EXTRA_CARD_PROFILE)?.let { profile ->
+                VideoDetailCardProgress(profile, cid, intent.getLongExtra(EXTRA_CARD_PROGRESS_SEC, -1L))
+            }
+        }
 
         if (bvid.isBlank() && aid == null) {
-            AppToast.show(this, "缺少 bvid/aid")
+            AppToast.show(this, getString(R.string.video_card_action_missing_video_id))
             finish()
             return
         }
 
-        if (savedInstanceState != null) {
-            initUi()
-            load()
-            return
-        }
-
-        showLoadingUi()
-        Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
-
-        lifecycleScope.launch {
-            try {
-                val detail = fetchVideoDetail()
-                val bangumiRedirect = parseBangumiRedirectUrl(detail.redirectUrl.orEmpty())
-                if (bangumiRedirect != null) {
-                    startActivity(
-                        Intent(this@VideoDetailActivity, BangumiDetailActivity::class.java)
-                            .putExtra(BangumiDetailActivity.EXTRA_IS_DRAMA, false)
-                            .apply {
-                                bangumiRedirect.epId?.let { epId ->
-                                    putExtra(BangumiDetailActivity.EXTRA_EP_ID, epId)
-                                    putExtra(BangumiDetailActivity.EXTRA_CONTINUE_EP_ID, epId)
-                                }
-                                bangumiRedirect.seasonId?.let { seasonId ->
-                                    putExtra(BangumiDetailActivity.EXTRA_SEASON_ID, seasonId)
-                                }
-                            },
-                    )
-                    finish()
-                    return@launch
-                }
-
-                initUi()
-                load(prefetchedDetail = detail)
-            } catch (t: Throwable) {
-                if (t is CancellationException) return@launch
-                AppToast.show(this@VideoDetailActivity, t.message ?: "加载失败")
-                finish()
-            }
-        }
+        initUi()
+        load()
     }
 
     override fun onResume() {
         super.onResume()
         Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
-        if (!this::binding.isInitialized) return
-        if (this::headerAdapter.isInitialized) headerAdapter.invalidateSizing()
-        if (this::recommendAdapter.isInitialized) recommendAdapter.invalidateSizing()
+        if (!detailReady) return
+        headerAdapter.invalidateSizing()
+        recommendAdapter.invalidateSizing()
+        refreshVisibleRecommendations()
+        refreshWatchState()
+        // The user may have removed the video in another screen.
+        addedForProfile = null
+        renderWatchLater()
+    }
+
+    override fun onStop() {
+        handledKey = null
+        watchJob?.cancel()
+        super.onStop()
     }
 
     override fun onDestroy() {
+        playlistToken?.let { PlayerPlaylistStore.release(it, transferring = isChangingConfigurations) }
+        requestToken++
+        loadJob?.cancel()
+        watchJob?.cancel()
+        watchLaterJob?.cancel()
         commentsPopupHandle?.dismiss()
         commentsPopupController?.release()
         commentsPopupHandle = null
@@ -199,25 +199,14 @@ class VideoDetailActivity : BaseActivity() {
         super.onDestroy()
     }
 
-    private fun showLoadingUi() {
-        val root =
-            FrameLayout(this).apply {
-                ThemeColor.applyBackground(
-                    view = this,
-                    attr = R.attr.blblPageBackdrop,
-                    fallbackRes = R.color.blbl_bg,
-                )
-                addView(
-                    ProgressBar(this@VideoDetailActivity),
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        gravity = Gravity.CENTER
-                    },
-                )
-            }
-        setContentView(root)
+    private fun showLoadStatus(failed: Boolean) {
+        binding.swipeRefresh.isVisible = false
+        binding.detailStatus.isVisible = true
+        binding.loadingIndicator.isVisible = !failed
+        binding.tvStatus.setText(if (failed) R.string.detail_unavailable else R.string.detail_loading)
+        binding.tvRetryHint.isVisible = failed
+        binding.btnRetry.isVisible = failed
+        if (failed) binding.btnRetry.requestFocus()
     }
 
     private fun initUi() {
@@ -226,6 +215,11 @@ class VideoDetailActivity : BaseActivity() {
         Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
 
         binding.btnBack.setOnClickListener { finish() }
+        binding.tvHeading.isVisible = true
+        binding.btnRetry.setOnClickListener { load() }
+        binding.btnRefresh.setOnClickListener { load() }
+        binding.btnWatchLater.setOnClickListener { addToWatchLater() }
+        binding.btnQuick.setOnClickListener { showQuickMenu() }
 
         headerAdapter =
             VideoDetailHeaderAdapter(
@@ -267,6 +261,7 @@ class VideoDetailActivity : BaseActivity() {
                         onOpenDetail = { _, pos -> openRecommendDetail(pos) },
                         onOpenUp = { card -> openUpDetailForCard(card) },
                         onCardRemoved = { stableKey -> removeRecommendCardAndRestoreFocus(stableKey) },
+                        onRecommendationRulesChanged = { position -> refreshVisibleRecommendations(position) },
                     ),
             )
 
@@ -299,7 +294,7 @@ class VideoDetailActivity : BaseActivity() {
                         if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
 
                         val holder = binding.recycler.findContainingViewHolder(v) ?: return@setOnKeyListener false
-                        val pos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: return@setOnKeyListener false
+                        val pos = holder.absoluteAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: return@setOnKeyListener false
                         if (pos <= 0) return@setOnKeyListener false
                         if (pos > spanCount) return@setOnKeyListener false
                         if (binding.recycler.canScrollVertically(-1)) return@setOnKeyListener false
@@ -314,36 +309,48 @@ class VideoDetailActivity : BaseActivity() {
         )
 
         binding.swipeRefresh.setOnRefreshListener { load() }
+    }
 
-        headerAdapter.update(
-            title = title,
-            metaText = metaText,
-            desc = desc,
-            coverUrl = coverUrl,
-            usePosterCover = false,
-            upName = ownerName,
-            upAvatar = ownerAvatar,
-            tabName = tabName,
-            tags = tags,
-            primaryButtonText = "播放",
-            secondaryButtonText = null,
-            showActions = true,
-            actionLiked = actionLiked,
-            actionCoinCount = actionCoinCount,
-            actionFavored = actionFavored,
-            showCommentsAction = aid?.takeIf { it > 0L } != null,
-            partsHeaderText = buildPartsHeaderText(cardsCount = currentPartsUiCards.size),
-            partsCards = partsCardsForDisplay(),
-            partsSelectedKey = resolvePartsSelectedKey(),
-            partsOrderReversed = partsOrderReversed,
-            seasonHeaderText = buildSeasonHeaderText(),
-            seasonCards = seasonCardsForDisplay(),
-            seasonSelectedKey = resolveSeasonSelectedKey(),
-            seasonOrderReversed = seasonOrderReversed,
-            recommendHeaderText = "推荐视频",
-        )
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (commentsPopupImageViewerController?.dispatchKeyEvent(event) == true) return true
+        val code = event.keyCode
+        if (code == handledKey) {
+            if (event.action == KeyEvent.ACTION_UP) handledKey = null
+            return true
+        }
+        if (!detailReady || event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 ||
+            isFinishing || isDestroyed || PopupHost.peek(this)?.hasModalView() == true
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
 
-        binding.recycler.post { headerAdapter.requestFocusPlay() }
+        when (code) {
+            KeyEvent.KEYCODE_MENU -> showQuickMenu()
+            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> playCurrentFromHeader()
+            KeyEvent.KEYCODE_MOVE_HOME -> focusPlay()
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (!binding.btnBack.hasFocus() && !binding.quickActions.hasFocus()) return super.dispatchKeyEvent(event)
+                focusPlay()
+            }
+            else -> return super.dispatchKeyEvent(event)
+        }
+        handledKey = code
+        return true
+    }
+
+    private fun focusPlay() {
+        if (!detailReady || isFinishing || isDestroyed || PopupHost.peek(this)?.hasModalView() == true) return
+        if (headerAdapter.requestFocusPlay()) {
+            smoothScrollHeaderToTop()
+            return
+        }
+        // The header may have been recycled while browsing recommendations.
+        binding.recycler.doOnNextLayout {
+            if (!isFinishing && !isDestroyed && PopupHost.peek(this)?.hasModalView() != true) {
+                headerAdapter.requestFocusPlay()
+            }
+        }
+        (binding.recycler.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(0, 0)
     }
 
     private fun smoothScrollHeaderToTop() {
@@ -361,20 +368,16 @@ class VideoDetailActivity : BaseActivity() {
             }
         }
 
-    private fun load(prefetchedDetail: VideoDetail? = null) {
+    private fun load() {
         val codeToken = ++requestToken
         loadJob?.cancel()
-        loadJob = null
-        tripleActionJob?.cancel()
-        tripleActionJob = null
-
-        binding.swipeRefresh.isRefreshing = true
-
+        if (detailReady) binding.swipeRefresh.isRefreshing = true else showLoadStatus(failed = false)
         loadJob =
             lifecycleScope.launch {
                 try {
-                    val detail = prefetchedDetail ?: fetchVideoDetail()
-                    if (codeToken != requestToken) return@launch
+                    val ownerForHandoff = BiliClient.profileKey()
+                    val detail = fetchVideoDetail()
+                    if (codeToken != requestToken || isFinishing || isDestroyed) return@launch
 
                     val bangumiRedirect = parseBangumiRedirectUrl(detail.redirectUrl.orEmpty())
                     if (bangumiRedirect != null) {
@@ -395,6 +398,7 @@ class VideoDetailActivity : BaseActivity() {
                         return@launch
                     }
 
+                    PlaybackDetailHandoff.offer(detail, ownerForHandoff)
                     val resolvedBvid = detail.bvid.trim().takeIf { it.isNotBlank() } ?: bvid
                     val resolvedAid = detail.aid?.takeIf { it > 0L } ?: aid
                     val resolvedCid = cid ?: detail.cid?.takeIf { it > 0L }
@@ -409,27 +413,24 @@ class VideoDetailActivity : BaseActivity() {
                     tabId = detail.tabId ?: tabId
                     tabName = detail.tabName?.trim()?.takeIf { it.isNotBlank() }
 
-                    actionLiked = false
-                    actionCoinCount = 0
-                    actionFavored = false
+                    val stat = detail.stat
+                    metaText =
+                        buildList {
+                            detail.pubDateSec?.let { Format.pubDateText(it) }?.takeIf { it.isNotBlank() }?.let(::add)
+                            stat.view?.let { add(getString(R.string.detail_views, Format.count(it))) }
+                            stat.danmaku?.let { add(getString(R.string.detail_danmaku, Format.count(it))) }
+                            stat.reply?.let { add(getString(R.string.detail_comments, Format.count(it))) }
+                            stat.like?.let { add(getString(R.string.detail_likes, Format.count(it))) }
+                            stat.coin?.let { add(getString(R.string.detail_coins, Format.count(it))) }
+                            stat.favorite?.let { add(getString(R.string.detail_favorites, Format.count(it))) }
+                        }.joinToString(" · ").ifBlank { null }
 
-                    run {
-                        val pubDate = detail.pubDateSec
-                        val viewCount = detail.stat.view
-                        val likeCount = detail.stat.like
-                        val coinCount = detail.stat.coin
-                        val favCount = detail.stat.favorite
-                        metaText =
-                            buildList {
-                                pubDate?.let { Format.pubDateText(it) }.takeIf { !it.isNullOrBlank() }?.let(::add)
-                                viewCount?.let { "${Format.count(it)}观看" }?.let(::add)
-                                likeCount?.let { "${Format.count(it)}赞" }?.let(::add)
-                                coinCount?.let { "${Format.count(it)}投币" }?.let(::add)
-                                favCount?.let { "${Format.count(it)}收藏" }?.let(::add)
-                            }.joinToString(" · ")
-                                .trim()
-                                .takeIf { it.isNotBlank() }
+                    multiPage = detail.pages.size > 1
+                    if (detail.pages.isNotEmpty() && detail.pages.none { it.cid == resolvedCid }) {
+                        initialCardProgress = null
                     }
+                    val duration = resolveCurrentVodDurationMsFromDetail(detail, resolvedCid ?: -1L)
+                    playback = VideoDetailPlayback(duration)
 
                     val owner = detail.owner
                     ownerMid = owner?.mid?.takeIf { it > 0L } ?: ownerMid
@@ -450,63 +451,86 @@ class VideoDetailActivity : BaseActivity() {
                     currentUgcSeasonId = ugcSeason?.id?.takeIf { it > 0L }
                     currentUgcSeasonOwnerMid = ugcSeason?.ownerMid?.takeIf { it > 0L } ?: ownerMid
                     if (ugcSeason != null) {
-                        val parsedFromView = parseUgcSeasonPlaylistFromDetailWithUiCards(ugcSeason)
-                        if (parsedFromView.items.isNotEmpty()) {
-                            currentUgcSeasonItems = parsedFromView.items
-                            currentUgcSeasonUiCards = parsedFromView.uiCards
-                        } else {
-                            val seasonId = ugcSeason.id?.takeIf { it > 0L }
-                            val mid = ugcSeason.ownerMid?.takeIf { it > 0L } ?: ownerMid
-                            if (seasonId != null && mid != null) {
-                                val archivesPage =
-                                    withContext(Dispatchers.IO) {
-                                        runCatching { BiliApi.ugcSeasonArchives(mid = mid, seasonId = seasonId, pageSize = 200) }.getOrNull()
-                                    }
-                                if (archivesPage != null) {
-                                    val parsedFromApi = parseVideoCardsToPlaylistParsed(archivesPage.items, ::defaultVideoCardPlaylistItem)
-                                    currentUgcSeasonItems = parsedFromApi.items
-                                    currentUgcSeasonUiCards = parsedFromApi.uiCards
-                                }
-                            }
-                        }
+                        val parsed = parseUgcSeasonPlaylistFromDetailWithUiCards(ugcSeason)
+                        currentUgcSeasonItems = parsed.items
+                        currentUgcSeasonUiCards = parsed.uiCards
                     }
                     currentUgcSeasonIndex =
-                        pickPlaylistIndexForCurrentMedia(
-                            list = currentUgcSeasonItems,
-                            bvid = resolvedBvid,
-                            aid = resolvedAid,
-                            cid = resolvedCid,
-                        ).takeIf { it >= 0 }
+                        pickPlaylistIndexForCurrentMedia(currentUgcSeasonItems, resolvedBvid, resolvedAid, resolvedCid)
+                            .takeIf { it >= 0 }
 
-                    val (fetchedTags, related) =
-                        coroutineScope {
-                            val tagsDeferred =
-                                async(Dispatchers.IO) {
-                                    runCatching { BiliApi.viewTags(bvid = resolvedBvid, aid = resolvedAid, cid = resolvedCid) }
-                                        .getOrDefault(emptyList())
-                                }
-                            val relatedDeferred =
-                                async(Dispatchers.IO) {
-                                    runCatching { BiliApi.archiveRelated(bvid = resolvedBvid, aid = resolvedAid) }
-                                        .getOrDefault(emptyList())
-                                }
-                            tagsDeferred.await() to relatedDeferred.await()
-                        }
-                    if (codeToken != requestToken) return@launch
-
-                    tags = fetchedTags
+                    // Playback and the heading are usable before optional requests finish.
+                    val firstLoad = !detailReady
+                    detailReady = true
+                    binding.detailStatus.isVisible = false
+                    binding.quickActions.isVisible = true
+                    binding.swipeRefresh.isVisible = true
+                    binding.swipeRefresh.isRefreshing = false
+                    relatedLoading = true
+                    relatedFailed = false
                     applyHeader()
-                    recommendAdapter.submit(related)
+                    if (firstLoad) focusPlay()
+                    refreshWatchState()
                     refreshActionButtonStatesFromServer(bvid = resolvedBvid, aid = resolvedAid)
-                } catch (t: Throwable) {
-                    if (t is CancellationException) return@launch
-                    AppLog.e("VideoDetail", "load failed bvid=$bvid aid=$aid", t)
-                    AppToast.show(this@VideoDetailActivity, t.message ?: "加载失败")
+
+                    val seasonId = currentUgcSeasonId
+                    val mid = currentUgcSeasonOwnerMid
+                    coroutineScope {
+                        if (currentUgcSeasonItems.isEmpty() && seasonId != null && mid != null) {
+                            launch season@{
+                                val page = optionalData { BiliApi.ugcSeasonArchives(mid = mid, seasonId = seasonId, pageSize = 200) }
+                                    ?: return@season
+                                if (codeToken != requestToken || isFinishing || isDestroyed) return@season
+                                val parsed = parseVideoCardsToPlaylistParsed(page.items, ::defaultVideoCardPlaylistItem)
+                                currentUgcSeasonItems = parsed.items
+                                currentUgcSeasonUiCards = parsed.uiCards
+                                currentUgcSeasonIndex =
+                                    pickPlaylistIndexForCurrentMedia(parsed.items, resolvedBvid, resolvedAid, resolvedCid)
+                                        .takeIf { it >= 0 }
+                                applyHeader()
+                            }
+                        }
+                        launch labels@{
+                            val fetched = optionalData { BiliApi.viewTags(bvid = resolvedBvid, aid = resolvedAid, cid = resolvedCid) }
+                                ?: return@labels
+                            if (codeToken != requestToken || isFinishing || isDestroyed || fetched == tags) return@labels
+                            tags = fetched
+                            applyHeader()
+                        }
+                        val related = optionalData { BiliApi.archiveRelated(bvid = resolvedBvid, aid = resolvedAid) }
+                        if (codeToken != requestToken || isFinishing || isDestroyed) return@coroutineScope
+                        relatedLoading = false
+                        relatedFailed = related == null
+                        if (related != null) recommendationCandidates = related
+                        refreshVisibleRecommendations()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (codeToken != requestToken || isFinishing || isDestroyed) return@launch
+                    AppLog.w("VideoDetail", "load failed: ${error.javaClass.simpleName}")
+                    if (detailReady) {
+                        relatedLoading = false
+                        relatedFailed = true
+                        headerAdapter.updateRecommendationTitle(recommendationTitle())
+                        AppToast.show(this@VideoDetailActivity, getString(R.string.detail_refresh_failed))
+                    } else {
+                        showLoadStatus(failed = true)
+                    }
                 } finally {
                     if (codeToken == requestToken) binding.swipeRefresh.isRefreshing = false
                 }
             }
     }
+
+    private suspend fun <T> optionalData(fetch: suspend () -> T): T? =
+        try {
+            withContext(Dispatchers.IO) { fetch() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
 
     private fun pickPlaylistIndexForCurrentMedia(list: List<PlayerPlaylistItem>, bvid: String, aid: Long?, cid: Long?): Int {
         val safeBvid = bvid.trim()
@@ -525,10 +549,156 @@ class VideoDetailActivity : BaseActivity() {
         return -1
     }
 
-    private fun playCurrentFromHeader() {
+    private fun recommendationTitle(): String =
+        getString(
+            when {
+                recommendAdapter.itemCount > 0 -> R.string.video_recommendations
+                relatedLoading -> R.string.detail_related_loading
+                relatedFailed -> R.string.detail_related_failed
+                recommendationCandidates.isNotEmpty() -> R.string.detail_related_filtered
+                else -> R.string.detail_related_empty
+            },
+        )
+
+    private fun primaryPlayLabel(): String =
+        getString(
+            if (playback.positionMs != null && BiliClient.prefs.playerAutoResumeEnabled) {
+                R.string.my_btn_continue
+            } else {
+                R.string.my_btn_play
+            },
+        )
+
+    private fun renderWatchStatus() {
+        val duration = playback.durationMs?.let { Format.clock(it / 1000) }
+        val watched = playback.positionMs?.let { Format.clock(it / 1000) }
+        val label =
+            when {
+                watched == null -> duration
+                duration == null -> getString(R.string.detail_watched, watched)
+                else -> getString(R.string.detail_watched_duration, watched, duration)
+            }
+        headerAdapter.updateWatchStatus(label, playback.progressPermille, primaryPlayLabel())
+    }
+
+    private fun refreshWatchState() {
+        watchJob?.cancel()
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        // Consume the listing only on the first display. A player round trip may have updated it.
+        val currentCid = cid ?: -1L
+        val profile = BiliClient.profileKey()
+        watchProfile = profile.takeIf { currentCid > 0 && !BiliClient.prefs.privateViewing && BiliClient.cookies.hasSessData() }
+        val fallback = watchProfile?.let { initialCardProgress?.forProfile(it) }
+        initialCardProgress = null
+        playback = playback.withHistory(currentCid, multiPage, resume = null, fallback = fallback)
+        renderWatchStatus()
+        if (watchProfile == null) return
+        val video = bvid.takeIf { it.isNotBlank() } ?: return
+        watchJob =
+            lifecycleScope.launch {
+                val history = optionalData { BiliApi.videoPlayerInfo(video, currentCid).resume } ?: return@launch
+                if (isFinishing || isDestroyed || cid != currentCid || bvid != video ||
+                    BiliClient.profileKey() != profile || BiliClient.prefs.privateViewing
+                ) return@launch
+                playback = playback.withHistory(currentCid, multiPage, history, fallback)
+                renderWatchStatus()
+            }
+    }
+
+    private fun renderWatchLater(adding: Boolean = watchLaterJob?.isActive == true) {
+        val added = addedForProfile == BiliClient.profileKey()
+        binding.btnWatchLater.isActivated = added
+        binding.btnWatchLater.setText(
+            when {
+                adding -> R.string.detail_adding
+                added -> R.string.detail_added
+                else -> R.string.my_tab_toview
+            },
+        )
+    }
+
+    private fun addToWatchLater() {
+        if (watchLaterJob?.isActive == true) return
+        if (!BiliClient.cookies.hasSessData()) {
+            AppToast.show(this, getString(R.string.detail_login_required))
+            return
+        }
+        val profile = BiliClient.profileKey()
+        if (addedForProfile == profile) {
+            AppToast.show(this, getString(R.string.video_card_action_watch_later_done))
+            return
+        }
+        val video = bvid.takeIf { it.isNotBlank() }
+        val archive = aid
+        renderWatchLater(adding = true)
+        watchLaterJob =
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (BiliClient.profileKey() == profile) BiliApi.toViewAdd(bvid = video, aid = archive)
+                    }
+                    if (isFinishing || isDestroyed || BiliClient.profileKey() != profile) return@launch
+                    addedForProfile = profile
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_watch_later_done))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (!isFinishing && !isDestroyed && BiliClient.profileKey() == profile &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    ) AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_failed))
+                } finally {
+                    if (!isFinishing && !isDestroyed) renderWatchLater(adding = false)
+                }
+            }
+    }
+
+    private fun showQuickMenu() {
+        val profile = BiliClient.profileKey()
+        val currentCid = cid
+        val bookmarks = currentCid?.let { BookmarkStore(this, profile, it) }
+        val points = bookmarks?.points(playback.durationMs).orEmpty()
+        val actions = buildList<Pair<String, () -> Unit>> {
+            playback.positionMs?.takeIf { watchProfile == profile && !BiliClient.prefs.privateViewing }?.let { position ->
+                add(getString(R.string.detail_continue_at, Format.clock(position / 1000)) to { playCurrentFromHeader(position) })
+            }
+            add(getString(R.string.detail_restart) to { playCurrentFromHeader(0L) })
+            if (bookmarks != null && points.isNotEmpty()) {
+                add(getString(R.string.detail_bookmarks, points.size) to {
+                    AppPopup.singleChoice(
+                        this@VideoDetailActivity,
+                        getString(R.string.detail_bookmark_choose),
+                        points.map { time ->
+                            val note = bookmarks.note(time).takeIf { it.isNotEmpty() }
+                            listOfNotNull(Format.clock(time / 1000), note).joinToString("  ·  ")
+                        },
+                        0,
+                    ) { index, _ ->
+                        if (!isFinishing && !isDestroyed && profile == BiliClient.profileKey() && cid == currentCid) {
+                            points.getOrNull(index)?.let { playCurrentFromHeader(it) }
+                        }
+                    }
+                    Unit
+                })
+            }
+            if (addedForProfile != profile && watchLaterJob?.isActive != true) {
+                add(getString(R.string.video_card_action_watch_later) to { addToWatchLater() })
+            }
+            if (aid != null) add(getString(R.string.player_btn_comments) to { openCommentsPopup() })
+            if (ownerMid != null) add(getString(R.string.video_card_action_open_up) to { openUpDetail() })
+        }
+        AppPopup.singleChoice(this, getString(R.string.detail_menu_title), actions.map { it.first }, 0) { index, _ ->
+            if (!isFinishing && !isDestroyed && profile == BiliClient.profileKey() && cid == currentCid) {
+                actions.getOrNull(index)?.second?.invoke()
+            }
+        }
+    }
+
+    private fun playCurrentFromHeader(positionMs: Long? = null) {
         val safeBvid = bvid.trim()
         if (safeBvid.isBlank() && aid == null) {
-            AppToast.show(this, "缺少 bvid")
+            AppToast.show(this, getString(R.string.video_card_action_missing_video_id))
             return
         }
 
@@ -537,6 +707,15 @@ class VideoDetailActivity : BaseActivity() {
                 .putExtra(PlayerActivity.EXTRA_BVID, safeBvid)
                 .putExtra(PlayerActivity.EXTRA_CID, cid ?: -1L)
                 .apply { aid?.let { putExtra(PlayerActivity.EXTRA_AID, it) } }
+                .apply {
+                    if (positionMs != null) {
+                        putExtra(PlayerActivity.EXTRA_EXPLICIT_POSITION_MS, positionMs)
+                    } else if (watchProfile == BiliClient.profileKey() &&
+                        BiliClient.prefs.playerAutoResumeEnabled && !BiliClient.prefs.privateViewing
+                    ) {
+                        playback.positionMs?.let { putExtra(PlayerActivity.EXTRA_START_POSITION_MS, it) }
+                    }
+                }
                 .apply { playlistToken?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_TOKEN, it) } }
                 .apply { playlistIndex?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, it) } },
         )
@@ -627,12 +806,27 @@ class VideoDetailActivity : BaseActivity() {
         )
     }
 
+    private fun refreshVisibleRecommendations(selectedPosition: Int? = null) {
+        val visible = recommendationCandidates.filter(RecommendationFilters.read(this)::accepts)
+        if (recommendAdapter.submitIfChanged(visible) && selectedPosition != null) {
+            restoreRecommendFocus(selectedPosition)
+        }
+        headerAdapter.updateRecommendationTitle(recommendationTitle())
+    }
+
     private fun removeRecommendCardAndRestoreFocus(stableKey: String) {
         val removedIndex = recommendAdapter.removeByStableKey(stableKey)
         if (removedIndex < 0) return
+        recommendationCandidates = recommendationCandidates.filterNot { it.stableKey() == stableKey }
+        headerAdapter.updateRecommendationTitle(recommendationTitle())
+        restoreRecommendFocus(removedIndex)
+    }
+
+    private fun restoreRecommendFocus(removedIndex: Int) {
         binding.recycler.post {
+            if (isFinishing || isDestroyed) return@post
             if (recommendAdapter.itemCount <= 0) {
-                headerAdapter.requestFocusPlay()
+                focusPlay()
                 return@post
             }
             binding.recycler.requestFocusAdapterPositionReliable(
@@ -699,6 +893,8 @@ class VideoDetailActivity : BaseActivity() {
         const val EXTRA_OWNER_MID: String = "owner_mid"
         const val EXTRA_PLAYLIST_TOKEN: String = "playlist_token"
         const val EXTRA_PLAYLIST_INDEX: String = "playlist_index"
+        internal const val EXTRA_CARD_PROFILE = "detail_card_profile"
+        internal const val EXTRA_CARD_PROGRESS_SEC = "detail_card_progress_sec"
 
         private const val ACTIVITY_STACK_GROUP: String = "video_detail_flow"
         private const val ACTIVITY_STACK_MAX_DEPTH: Int = 3
@@ -716,7 +912,7 @@ class VideoDetailActivity : BaseActivity() {
             upAvatar = ownerAvatar,
             tabName = tabName,
             tags = tags,
-            primaryButtonText = "播放",
+            primaryButtonText = primaryPlayLabel(),
             secondaryButtonText = null,
             showActions = true,
             actionLiked = actionLiked,
@@ -731,7 +927,7 @@ class VideoDetailActivity : BaseActivity() {
             seasonCards = seasonCardsForDisplay(),
             seasonSelectedKey = resolveSeasonSelectedKey(),
             seasonOrderReversed = seasonOrderReversed,
-            recommendHeaderText = "推荐视频",
+            recommendHeaderText = recommendationTitle(),
         )
     }
 
@@ -743,14 +939,15 @@ class VideoDetailActivity : BaseActivity() {
 
     private fun buildPartsHeaderText(cardsCount: Int): String? {
         if (cardsCount <= 1) return null
-        return "分P（$cardsCount）"
+        return getString(R.string.detail_parts_count, cardsCount)
     }
 
     private fun buildSeasonHeaderText(): String? {
         val count = currentUgcSeasonUiCards.size
         if (count <= 1) return null
         val safeTitle = currentUgcSeasonTitle?.trim().takeIf { !it.isNullOrBlank() }
-        return safeTitle?.let { "合集：$it" } ?: "合集（$count）"
+        return safeTitle?.let { getString(R.string.detail_season_title, it, count) }
+            ?: getString(R.string.detail_season_count, count)
     }
 
     private fun resolvePartsSelectedKey(): String? {
@@ -967,6 +1164,10 @@ class VideoDetailActivity : BaseActivity() {
         }
     }
 
+    private fun updateSocial() {
+        if (!isFinishing && !isDestroyed) headerAdapter.updateSocial(actionLiked, actionCoinCount, actionFavored)
+    }
+
     private fun refreshActionButtonStatesFromServer(
         bvid: String,
         aid: Long?,
@@ -1031,7 +1232,7 @@ class VideoDetailActivity : BaseActivity() {
                             changed = true
                         }
                     }
-                    if (changed) applyHeader()
+                    if (changed) updateSocial()
                 } finally {
                     if (token == socialStateFetchToken) socialStateFetchJob = null
                 }
@@ -1086,15 +1287,15 @@ class VideoDetailActivity : BaseActivity() {
                     actionLiked = result.state.liked
                     actionCoinCount = result.state.coinCount
                     actionFavored = result.state.favored
-                    applyHeader()
+                    updateSocial()
                     AppToast.show(this@VideoDetailActivity, result.toastMessage())
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
                     AppLog.w("VideoAction", "triple action failed bvid=$requestBvid aid=$requestAid", t)
-                    AppToast.show(this@VideoDetailActivity, t.userMessage(defaultMessage = "操作失败"))
+                    AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_failed))
                 } finally {
                     tripleActionJob = null
-                    applyHeader()
+                    updateSocial()
                 }
             }
     }
@@ -1112,7 +1313,6 @@ class VideoDetailActivity : BaseActivity() {
         likeActionJob =
             lifecycleScope.launch {
                 try {
-                    applyHeader()
                     BiliApi.archiveLike(bvid = requestBvid, aid = aid, like = targetLike)
                     if (bvid != requestBvid) return@launch
                     actionLiked = targetLike
@@ -1126,12 +1326,11 @@ class VideoDetailActivity : BaseActivity() {
                         AppToast.show(this@VideoDetailActivity, "已点赞")
                     } else {
                         AppLog.w("VideoAction", "like failed bvid=$requestBvid wantLike=$targetLike", t)
-                        val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "操作失败")
-                        AppToast.show(this@VideoDetailActivity, msg)
+                        AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_failed))
                     }
                 } finally {
                     likeActionJob = null
-                    applyHeader()
+                    updateSocial()
                 }
             }
     }
@@ -1149,7 +1348,6 @@ class VideoDetailActivity : BaseActivity() {
         coinActionJob =
             lifecycleScope.launch {
                 try {
-                    applyHeader()
                     BiliApi.coinAdd(bvid = requestBvid, aid = aid, multiply = 1, selectLike = false)
                     if (bvid != requestBvid) return@launch
                     actionCoinCount = (actionCoinCount + 1).coerceAtMost(2)
@@ -1163,12 +1361,11 @@ class VideoDetailActivity : BaseActivity() {
                         AppToast.show(this@VideoDetailActivity, "已达到投币上限")
                     } else {
                         AppLog.w("VideoAction", "coin failed bvid=$requestBvid", t)
-                        val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "操作失败")
-                        AppToast.show(this@VideoDetailActivity, msg)
+                        AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_failed))
                     }
                 } finally {
                     coinActionJob = null
-                    applyHeader()
+                    updateSocial()
                 }
             }
     }
@@ -1192,7 +1389,6 @@ class VideoDetailActivity : BaseActivity() {
         favDialogJob =
             lifecycleScope.launch {
                 try {
-                    applyHeader()
                     val folders =
                         withContext(Dispatchers.IO) {
                             BiliApi.favFoldersWithState(upMid = selfMid, rid = requestAid)
@@ -1205,7 +1401,7 @@ class VideoDetailActivity : BaseActivity() {
 
                     val initial = folders.filter { it.favState }.map { it.mediaId }.toSet()
                     actionFavored = initial.isNotEmpty()
-                    applyHeader()
+                    updateSocial()
 
                     val labels =
                         folders.map { folder ->
@@ -1241,13 +1437,11 @@ class VideoDetailActivity : BaseActivity() {
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
-                    val e = t as? BiliApiException
                     AppLog.w("VideoAction", "load favorites failed bvid=$requestBvid aid=$requestAid", t)
-                    val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "加载收藏夹失败")
-                    AppToast.show(this@VideoDetailActivity, msg)
+                    AppToast.show(this@VideoDetailActivity, getString(R.string.detail_folders_failed))
                 } finally {
                     favDialogJob = null
-                    applyHeader()
+                    updateSocial()
                 }
             }
     }
@@ -1263,21 +1457,18 @@ class VideoDetailActivity : BaseActivity() {
         favApplyJob =
             lifecycleScope.launch {
                 try {
-                    applyHeader()
                     BiliApi.favResourceDeal(rid = rid, addMediaIds = add, delMediaIds = del)
                     if (bvid != requestBvid) return@launch
                     actionFavored = selected.isNotEmpty()
-                    applyHeader()
+                    updateSocial()
                     AppToast.show(this@VideoDetailActivity, "收藏已更新")
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
-                    val e = t as? BiliApiException
                     AppLog.w("VideoAction", "favorite failed aid=$rid add=$add del=$del", t)
-                    val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "操作失败")
-                    AppToast.show(this@VideoDetailActivity, msg)
+                    AppToast.show(this@VideoDetailActivity, getString(R.string.video_card_action_failed))
                 } finally {
                     favApplyJob = null
-                    applyHeader()
+                    updateSocial()
                 }
             }
     }

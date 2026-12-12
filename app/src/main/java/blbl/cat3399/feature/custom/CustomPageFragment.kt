@@ -183,8 +183,7 @@ class CustomPageFragment : Fragment(), TabContentSwitchFocusHost, BackPressHandl
         val tabLayout = b.tabLayout
         tabLayout.postIfAlive(isAlive = { _binding === b }) {
             tabLayout.enableDpadTabFocus(selectOnFocusProvider = { BiliClient.prefs.tabSwitchFollowsFocus }) { position ->
-                val title = list.getOrNull(position)?.title
-                AppLog.d("CustomPage", "tab focus pos=$position title=$title t=${SystemClock.uptimeMillis()}")
+                AppLog.d("CustomPage", "tab focus pos=$position t=${SystemClock.uptimeMillis()}")
             }
             val tabStrip = tabLayout.getChildAt(0) as? ViewGroup ?: return@postIfAlive
             for (i in 0 until tabStrip.childCount) {
@@ -201,8 +200,7 @@ class CustomPageFragment : Fragment(), TabContentSwitchFocusHost, BackPressHandl
         pageCallback =
             object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
-                    val tab = list.getOrNull(position)
-                    AppLog.d("CustomPage", "page selected pos=$position title=${tab?.title} t=${SystemClock.uptimeMillis()}")
+                    AppLog.d("CustomPage", "page selected pos=$position t=${SystemClock.uptimeMillis()}")
                     if (pendingFocusPrimaryItemFromBackToTab0) {
                         maybeRequestTab0FocusFromBackToTab0()
                     } else if (pendingFocusPrimaryItemFromContentSwitch) {

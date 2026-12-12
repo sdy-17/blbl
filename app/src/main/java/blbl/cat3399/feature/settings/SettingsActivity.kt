@@ -23,6 +23,7 @@ class SettingsActivity : BaseActivity() {
     private lateinit var renderer: SettingsRenderer
     private lateinit var interactionHandler: SettingsInteractionHandler
     private val focusKeyState = SettingsFocusKeyState()
+    private var finderKey: Int? = null
 
     private val gaiaVgateLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -69,12 +70,12 @@ class SettingsActivity : BaseActivity() {
             )
 
         binding.btnBack.setOnClickListener { finish() }
+        binding.btnFind.setOnClickListener { renderer.showFinder() }
 
-        leftAdapter = SettingsLeftAdapter { index -> renderer.showSection(index, keepScroll = false) }
+        leftAdapter = SettingsLeftAdapter(sections) { index -> renderer.openSection(index) }
         binding.recyclerLeft.layoutManager = LinearLayoutManager(this)
         binding.recyclerLeft.itemAnimator = null
         binding.recyclerLeft.adapter = leftAdapter
-        leftAdapter.submit(sections, selected = 0)
 
         binding.recyclerRight.layoutManager = LinearLayoutManager(this)
         binding.recyclerRight.itemAnimator = null
@@ -122,9 +123,22 @@ class SettingsActivity : BaseActivity() {
         }
 
         val keyCode = event.keyCode
+        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SEARCH) {
+            if (event.action == KeyEvent.ACTION_UP && finderKey == keyCode) {
+                finderKey = null
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && popupHost?.hasModalView() != true) {
+                finderKey = keyCode
+                renderer.showFinder()
+                return true
+            }
+            if (event.repeatCount > 0 && finderKey == keyCode) return true
+        }
+        if (popupHost?.hasModalView() == true) return super.dispatchKeyEvent(event)
         if (handleExplicitFocusKey(event)) return true
         if (isBackLikeKey(keyCode)) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val focused = currentFocus
                 val focusInContent = focused != null && FocusTreeUtils.isDescendantOf(focused, binding.recyclerRight)
                 if (focusInContent) {
@@ -166,8 +180,19 @@ class SettingsActivity : BaseActivity() {
 
     private fun handleFocusKeyDown(keyCode: Int): Boolean {
         val focused = currentFocus ?: return false
-        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && focused == binding.btnBack) {
-            return renderer.focusLastSectionTab()
+        if (focused == binding.btnBack) {
+            return when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> renderer.focusLastSectionTab()
+                KeyEvent.KEYCODE_DPAD_RIGHT -> binding.btnFind.requestFocus()
+                else -> false
+            }
+        }
+        if (focused == binding.btnFind) {
+            return when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> renderer.focusActiveSectionContent()
+                KeyEvent.KEYCODE_DPAD_LEFT -> binding.btnBack.requestFocus()
+                else -> false
+            }
         }
 
         if (FocusTreeUtils.isDescendantOf(focused, binding.recyclerLeft)) {
@@ -188,7 +213,7 @@ class SettingsActivity : BaseActivity() {
                         direction = SettingsVerticalDirection.Down,
                     )
 
-                KeyEvent.KEYCODE_DPAD_RIGHT -> renderer.focusActiveSectionContent()
+                KeyEvent.KEYCODE_DPAD_RIGHT -> renderer.openSection(leftPosition)
                 else -> false
             }
         }
@@ -197,11 +222,7 @@ class SettingsActivity : BaseActivity() {
             val rightPosition = focusedAdapterPosition(binding.recyclerRight, focused)
             return when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP ->
-                    shouldStopSettingsVerticalFocus(
-                        position = rightPosition,
-                        itemCount = rightAdapter.itemCount,
-                        direction = SettingsVerticalDirection.Up,
-                    )
+                    if (rightPosition == 0) binding.btnFind.requestFocus() else rightPosition == RecyclerView.NO_POSITION
 
                 KeyEvent.KEYCODE_DPAD_DOWN ->
                     shouldStopSettingsVerticalFocus(

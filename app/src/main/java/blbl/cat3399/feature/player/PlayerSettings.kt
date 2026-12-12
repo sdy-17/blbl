@@ -3,6 +3,7 @@
 package blbl.cat3399.feature.player
 
 import android.content.Intent
+import android.text.InputType
 import android.util.TypedValue
 import android.view.View
 import androidx.lifecycle.lifecycleScope
@@ -11,6 +12,7 @@ import androidx.media3.ui.SubtitleView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import blbl.cat3399.R
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppPrefs
@@ -19,7 +21,9 @@ import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.popup.AppPopup
 import blbl.cat3399.feature.player.danmaku.DanmakuFontWeight
 import blbl.cat3399.feature.player.danmaku.DanmakuLaneDensity
+import blbl.cat3399.feature.player.danmaku.DanmakuLocalRules
 import blbl.cat3399.feature.player.danmaku.DanmakuSessionSettings
+import blbl.cat3399.feature.player.danmaku.DanmakuSubtitleProtection
 import blbl.cat3399.feature.player.engine.BlblPlayerEngine
 import blbl.cat3399.feature.player.engine.ExoPlayerEngine
 import blbl.cat3399.feature.player.engine.IjkPlayerPluginUi
@@ -36,16 +40,25 @@ internal object PlayerSettingKeys {
     const val CODEC = "codec"
     const val PLAYBACK_SPEED = "playback_speed"
     const val AUDIO_BALANCE = "audio_balance"
+    const val SLEEP_TIMER = "sleep_timer"
+    const val AB_LOOP = "ab_loop"
     const val PLAYBACK_MODE = "playback_mode"
+    const val CHAPTERS = "chapters"
+    const val JUMP_TO = "jump_to"
+    const val BOOKMARKS = "bookmarks"
+    const val PROGRESS_QR = "progress_qr"
+    const val PHONE_REMOTE = "phone_remote"
     const val HIGHLIGHTS = "highlights"
     const val SUBTITLE_MENU = "subtitle_menu"
     const val SUBTITLE_ENABLED = "subtitle_enabled"
     const val SUBTITLE_LANG = "subtitle_lang"
+    const val SUBTITLE_LIST = "subtitle_list"
     const val SUBTITLE_TEXT_SIZE = "subtitle_text_size"
     const val SUBTITLE_BOTTOM_PADDING = "subtitle_bottom_padding"
     const val SUBTITLE_BACKGROUND_OPACITY = "subtitle_background_opacity"
     const val DANMAKU_MENU = "danmaku_menu"
     const val DANMAKU_ENABLED = "danmaku_enabled"
+    const val DANMAKU_LIST = "danmaku_list"
     const val DANMAKU_SPEED = "danmaku_speed"
     const val DANMAKU_OPACITY = "danmaku_opacity"
     const val DANMAKU_TEXT_SIZE = "danmaku_text_size"
@@ -53,6 +66,10 @@ internal object PlayerSettingKeys {
     const val DANMAKU_STROKE_WIDTH = "danmaku_stroke_width"
     const val DANMAKU_FONT_WEIGHT = "danmaku_font_weight"
     const val DANMAKU_LANE_DENSITY = "danmaku_lane_density"
+    const val DANMAKU_LOCAL_KEYWORDS = "danmaku_local_keywords"
+    const val DANMAKU_MAX_VISIBLE = "danmaku_max_visible"
+    const val DANMAKU_SUBTITLE_PROTECTION = "danmaku_subtitle_protection"
+    const val DANMAKU_SAVE_DISPLAY = "danmaku_save_display"
     const val DANMAKU_FOLLOW_BILI_SHIELD = "danmaku_follow_bili_shield"
     const val DANMAKU_SHOW_HIGH_LIKE_ICON = "danmaku_show_high_like_icon"
     const val DANMAKU_AI_SHIELD_ENABLED = "danmaku_ai_shield_enabled"
@@ -181,20 +198,20 @@ internal fun PlayerActivity.resolvedSubtitleLangCode(): String {
         .ifBlank { "auto" }
 }
 
-internal fun PlayerActivity.applyResolutionSetting(qn: Int) {
-    session =
-        if (shouldPersistPlayerSettingsToGlobal() && currentVideoIsPortrait != null) {
-            session.copy(preferredQn = qn, targetQn = 0)
-        } else if (qn == session.preferredQn) {
-            session.copy(targetQn = 0)
-        } else {
-            session.copy(targetQn = qn)
-        }
+internal fun PlayerActivity.confirmResolutionSetting(qn: Int) {
+    if (pendingResolutionSuccessHintQn != qn || qn <= 0) return
+    pendingResolutionSuccessHintQn = null
     if (shouldPersistPlayerSettingsToGlobal()) {
         persistResolutionPreference(BiliClient.prefs, qn)
+        session = session.copy(preferredQn = qn, targetQn = 0)
     }
+    showSeekHint("已切换到 ${qnLabel(qn)}", hold = false)
+}
+
+internal fun PlayerActivity.applyResolutionSetting(qn: Int) {
     val engine = player
-    pendingResolutionSuccessHintQn = qn.takeIf { it != session.actualQn }
+    session = session.copy(targetQn = if (qn == session.preferredQn) 0 else qn)
+    pendingResolutionSuccessHintQn = qn
     AppLog.i(
         "QualitySwitch",
         "request qn=$qn actual=${session.actualQn} target=${session.targetQn} preferred=${session.preferredQn} " +
@@ -202,20 +219,14 @@ internal fun PlayerActivity.applyResolutionSetting(qn: Int) {
             "prefEnabled=${session.seamlessQualitySwitchEnabled} runtimeDisabled=$seamlessQualitySwitchDisabledForPlayback " +
             "pos=${engine?.currentPosition ?: -1L} buffered=${engine?.bufferedPosition ?: -1L}",
     )
-    val accepted = engine?.selectVideoQuality(qn) == true
+    val accepted = !initialSourcePending && !streamReload.isRunning && engine?.selectVideoQuality(qn) == true
     AppLog.i("QualitySwitch", "selection result qn=$qn accepted=$accepted seamlessSource=${engine?.isSeamlessQualitySource == true}")
     if (accepted) {
-        refreshSettingsPanel()
-        return
+        if (session.actualQn == qn) confirmResolutionSetting(qn)
+    } else {
+        // A timed-out index or an unsupported codec can still be playable after re-selection.
+        reloadStream(keepPosition = true, reason = "quality_select_rejected_qn_$qn")
     }
-    if (engine?.isSeamlessQualitySource == true) {
-        pendingResolutionSuccessHintQn = null
-        AppLog.w("QualitySwitch", "selection failed qn=$qn; keep current seamless track")
-        showSeekHint("切换失败", hold = false)
-        refreshSettingsPanel()
-        return
-    }
-    reloadStream(keepPosition = true, reason = "quality_select_rejected_qn_$qn")
     refreshSettingsPanel()
 }
 
@@ -281,6 +292,7 @@ internal fun PlayerActivity.applySubtitleEnabledSetting(
         afterApplied = {
             applySubtitleEnabled(exo)
             updateSubtitleButton()
+            binding.danmakuView.invalidate()
         },
     )
 }
@@ -290,25 +302,49 @@ internal fun PlayerActivity.applySubtitleLanguageSetting(
     exo: ExoPlayer,
 ) {
     val normalized = pickedCode.trim().ifBlank { "auto" }
-    val defaultCode = defaultSubtitleLangCode()
-    session =
-        if (shouldPersistPlayerSettingsToGlobal() || normalized.equals(defaultCode, ignoreCase = true)) {
-            session.copy(subtitleLangOverride = null)
-        } else {
-            session.copy(subtitleLangOverride = normalized)
-        }
-    if (shouldPersistPlayerSettingsToGlobal()) {
-        BiliClient.prefs.subtitlePreferredLang = normalized
+    val detail = currentVideoDetail ?: return
+    val request = subtitleRequest()
+    val picked = selectSubtitle(subtitleItems, normalized) ?: return
+    fun saveLanguage() {
+        val persist = shouldPersistPlayerSettingsToGlobal()
+        val useDefault = persist || normalized.equals(defaultSubtitleLangCode(), ignoreCase = true)
+        session = session.copy(subtitleLangOverride = if (useDefault) null else normalized)
+        if (persist) BiliClient.prefs.subtitlePreferredLang = normalized
     }
-    refreshSettingsPanel()
-    lifecycleScope.launch {
-        subtitleConfig = buildSubtitleConfigFromCurrentSelection(bvid = currentBvid, cid = currentCid)
-        subtitleAvailabilityKnown = true
-        subtitleAvailable = subtitleConfig != null
+    if (initialSourcePending) {
+        AppToast.show(this, "正在加载视频，请稍后再试")
+        return
+    }
+    subtitleLoadJob?.cancel()
+    if (!session.subtitleEnabled || subtitleConfig?.language.equals(picked.lan, ignoreCase = true)) {
+        if (!subtitleConfig?.language.equals(picked.lan, ignoreCase = true)) {
+            // Enabling later must attach the newly selected track, not unmute the old one.
+            subtitleAvailabilityKnown = false
+            subtitleAvailable = false
+            subtitleConfig = null
+            updateSubtitleButton()
+        }
+        saveLanguage()
+        refreshSettingsPanel()
+        return
+    }
+    subtitleLoadJob = lifecycleScope.launch {
+        val prepared = prepareSubtitleConfig(
+            detail, request.media.bvid, request.media.cid, currentAid, trace, request, language = normalized,
+        )
+        if (!session.subtitleEnabled || !request.isCurrent(this@applySubtitleLanguageSetting) ||
+            (player as? ExoPlayerEngine)?.exoPlayer !== exo
+        ) return@launch
+        if (prepared.config == null || prepared.config.language != picked.lan) {
+            AppToast.show(this@applySubtitleLanguageSetting, "字幕加载失败")
+            return@launch
+        }
+        if (!applyPreparedSubtitles(prepared)) return@launch
+        saveLanguage()
         applySubtitleEnabled(exo)
         updateSubtitleButton()
         refreshSettingsPanel()
-        reloadStream(keepPosition = true)
+        reloadStream(keepPosition = true, resetConstraints = false, reason = "subtitle_language")
     }
 }
 
@@ -328,6 +364,15 @@ internal fun PlayerActivity.applyDanmakuEnabledSetting(enabled: Boolean) {
     )
 }
 
+internal fun PlayerActivity.showSleepTimerDialog() {
+    showSettingsChoiceDialog(
+        title = "定时暂停",
+        options = SleepOption.entries,
+        checkedIndex = sleepTimer.option.ordinal,
+        label = { it.label },
+    ) { configureSleepTimer(it) }
+}
+
 internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.SettingItem) {
     when (item.key) {
         PlayerSettingKeys.PLAYER_ENGINE -> showPlayerEngineDialog()
@@ -336,8 +381,18 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
         PlayerSettingKeys.CODEC -> showCodecDialog()
         PlayerSettingKeys.PLAYBACK_SPEED -> showSpeedDialog()
         PlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
+        PlayerSettingKeys.SLEEP_TIMER -> showSleepTimerDialog()
         PlayerSettingKeys.PLAYBACK_MODE -> showPlaybackModeDialog()
+        PlayerSettingKeys.AB_LOOP -> showPlaybackLoopDialog()
         PlayerSettingKeys.HIGHLIGHTS -> showHighlightsDialog()
+        PlayerSettingKeys.CHAPTERS -> showChaptersDialog()
+        PlayerSettingKeys.JUMP_TO -> showTimeJump()
+        PlayerSettingKeys.BOOKMARKS -> showTimeBookmarks()
+        PlayerSettingKeys.PROGRESS_QR -> showProgressQr()
+        PlayerSettingKeys.PHONE_REMOTE -> showPhoneRemote()
+        PlayerSettingKeys.SUBTITLE_LIST -> subtitleBrowser.show(this) {
+            restoreSettingsPanelFocusByKey(PlayerSettingKeys.SUBTITLE_LIST)
+        }
         PlayerSettingKeys.SUBTITLE_MENU -> showSubtitleSettingsMenu()
         PlayerSettingKeys.SUBTITLE_ENABLED -> {
             val exo = (player as? ExoPlayerEngine)?.exoPlayer
@@ -354,6 +409,18 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
         PlayerSettingKeys.SUBTITLE_BACKGROUND_OPACITY -> showSubtitleBackgroundOpacityDialog()
         PlayerSettingKeys.DANMAKU_MENU -> showDanmakuSettingsMenu()
         PlayerSettingKeys.DANMAKU_ENABLED -> setDanmakuEnabled(!session.danmaku.enabled)
+        PlayerSettingKeys.DANMAKU_LIST -> subtitleBrowser.show(this, danmaku = true) {
+            restoreSettingsPanelFocusByKey(PlayerSettingKeys.DANMAKU_LIST)
+        }
+        PlayerSettingKeys.DANMAKU_LOCAL_KEYWORDS -> showDanmakuKeywords()
+        PlayerSettingKeys.DANMAKU_MAX_VISIBLE -> showDanmakuLimit()
+        PlayerSettingKeys.DANMAKU_SUBTITLE_PROTECTION -> showDanmakuSubtitleProtection()
+        PlayerSettingKeys.DANMAKU_SAVE_DISPLAY -> {
+            val rules = session.danmaku.localRules
+            BiliClient.prefs.danmakuMaxVisible = rules.maxVisible
+            BiliClient.prefs.danmakuSubtitleProtection = rules.subtitleProtection.key
+            AppToast.show(this, getString(R.string.vod_dm_saved))
+        }
 
         PlayerSettingKeys.DANMAKU_SPEED -> showDanmakuSpeedDialog()
         PlayerSettingKeys.DANMAKU_OPACITY -> showDanmakuOpacityDialog()
@@ -521,10 +588,20 @@ private fun PlayerActivity.buildRootSettingsItems(
         settingItem(PlayerSettingKeys.CODEC, "视频编码", session.preferCodec),
         settingItem(PlayerSettingKeys.PLAYBACK_SPEED, "播放速度", String.format(Locale.US, "%.2fx", session.playbackSpeed)),
         settingItem(PlayerSettingKeys.PLAYBACK_MODE, "播放模式", playbackModeSubtitle()),
+        settingItem(PlayerSettingKeys.AB_LOOP, "A-B 片段循环", timeline.loop.status()),
+        settingItem(PlayerSettingKeys.JUMP_TO, "跳到指定时间", "时 · 分 · 秒"),
+        timeline.chapters.size.takeIf { it > 0 }?.let {
+            settingItem(PlayerSettingKeys.CHAPTERS, "视频章节", if (timeline.chaptersFromDescription) "简介 · ${it} 章" else "${it} 章")
+        },
         currentHighlightPositions().size.takeIf { it > 0 }?.let { settingItem(PlayerSettingKeys.HIGHLIGHTS, "精彩时刻", "${it} 处") },
         subtitleSupported.takeIf { it }?.let { settingItem(PlayerSettingKeys.SUBTITLE_MENU, "字幕设置", ">") },
+        if (!subtitleSupported) subtitleListItem() else null,
         settingItem(PlayerSettingKeys.DANMAKU_MENU, "弹幕设置", ">"),
         settingItem(PlayerSettingKeys.AUDIO_BALANCE, "音量均衡", session.audioBalanceLevel.label),
+        settingItem(PlayerSettingKeys.BOOKMARKS, "时间书签", "保存 · 备注 · 跳转"),
+        settingItem(PlayerSettingKeys.PROGRESS_QR, "手机扫码打开", "带播放时间"),
+        settingItem(PlayerSettingKeys.PHONE_REMOTE, "手机遥控", if (phoneRemote.connected) "已连接 · 断开" else "扫码配对"),
+        settingItem(PlayerSettingKeys.SLEEP_TIMER, "定时暂停", sleepTimer.status(android.os.SystemClock.elapsedRealtime())),
         settingItem(
             PlayerSettingKeys.PERSISTENT_BOTTOM_PROGRESS,
             "底部常驻进度条",
@@ -540,10 +617,13 @@ private fun PlayerActivity.buildRootSettingsItems(
     )
 }
 
+private fun subtitleListItem() = settingItem(PlayerSettingKeys.SUBTITLE_LIST, "字幕列表", "搜索并跳转")
+
 private fun PlayerActivity.buildSubtitleSettingsItems(): List<PlayerSettingsAdapter.SettingItem> {
     return listOf(
         settingItem(PlayerSettingKeys.SUBTITLE_ENABLED, "字幕开关", session.subtitleEnabled.switchText()),
         settingItem(PlayerSettingKeys.SUBTITLE_LANG, "字幕语言", subtitleLangSubtitle()),
+        subtitleListItem(),
         settingItem(PlayerSettingKeys.SUBTITLE_TEXT_SIZE, "字幕字体大小", session.subtitleTextSizeSp.toInt().toString()),
         settingItem(
             PlayerSettingKeys.SUBTITLE_BOTTOM_PADDING,
@@ -559,8 +639,18 @@ private fun PlayerActivity.buildSubtitleSettingsItems(): List<PlayerSettingsAdap
 }
 
 private fun PlayerActivity.buildDanmakuSettingsItems(): List<PlayerSettingsAdapter.SettingItem> {
-    return listOf(
+    val rules = session.danmaku.localRules
+    return listOfNotNull(
         settingItem(PlayerSettingKeys.DANMAKU_ENABLED, "弹幕开关", session.danmaku.enabled.switchText()),
+        settingItem(PlayerSettingKeys.DANMAKU_LIST, getString(R.string.vod_dm_list), getString(R.string.vod_dm_list_hint)),
+        settingItem(PlayerSettingKeys.DANMAKU_LOCAL_KEYWORDS, getString(R.string.vod_dm_keywords),
+            getString(R.string.vod_dm_keyword_count, rules.keywords.size)),
+        settingItem(PlayerSettingKeys.DANMAKU_MAX_VISIBLE, getString(R.string.vod_dm_limit), danmakuLimitText(rules.maxVisible)),
+        settingItem(PlayerSettingKeys.DANMAKU_SUBTITLE_PROTECTION, getString(R.string.vod_dm_subtitle),
+            danmakuProtectionText(rules.subtitleProtection)),
+        if (!shouldPersistPlayerSettingsToGlobal()) {
+            settingItem(PlayerSettingKeys.DANMAKU_SAVE_DISPLAY, getString(R.string.vod_dm_save), getString(R.string.vod_dm_save_hint))
+        } else null,
         settingItem(PlayerSettingKeys.DANMAKU_SPEED, "弹幕速度", session.danmaku.speedLevel.toString()),
         settingItem(PlayerSettingKeys.DANMAKU_OPACITY, "弹幕不透明度", opacityText(session.danmaku.opacity)),
         settingItem(PlayerSettingKeys.DANMAKU_TEXT_SIZE, "弹幕字体大小", session.danmaku.textSizeSp.toInt().toString()),
@@ -588,29 +678,11 @@ private fun PlayerActivity.playerEngineSubtitle(): String {
     }
 }
 
-private fun PlayerActivity.restartForEngineSwitch(picked: PlayerEngineKind) {
-    val engine = player ?: return
-
-    val resumePosMs = engine.currentPosition.coerceAtLeast(0L)
-    val resumePlayWhenReady = engine.playWhenReady
-    val sessionJson = session.copy(engineKind = picked).toEngineSwitchJsonString()
-
-    val restart =
-        Intent(this, PlayerActivity::class.java).apply {
-            val bvid = currentBvid.takeIf { it.isNotBlank() } ?: intent.getStringExtra(PlayerActivity.EXTRA_BVID).orEmpty()
-            if (bvid.isNotBlank()) putExtra(PlayerActivity.EXTRA_BVID, bvid)
-            val cid = currentCid.takeIf { it > 0L } ?: intent.getLongExtra(PlayerActivity.EXTRA_CID, -1L).takeIf { it > 0L }
-            if (cid != null) putExtra(PlayerActivity.EXTRA_CID, cid)
-            currentEpId?.takeIf { it > 0L }?.let { putExtra(PlayerActivity.EXTRA_EP_ID, it) }
-            currentAid?.takeIf { it > 0L }?.let { putExtra(PlayerActivity.EXTRA_AID, it) }
-            pageListToken?.takeIf { it.isNotBlank() }?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_TOKEN, it) }
-            pageListIndex.takeIf { it >= 0 }?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, it) }
-            putExtra(PlayerActivity.EXTRA_ENGINE_SWITCH_RESUME_POSITION_MS, resumePosMs)
-            putExtra(PlayerActivity.EXTRA_ENGINE_SWITCH_RESUME_PLAY_WHEN_READY, resumePlayWhenReady)
-            putExtra(PlayerActivity.EXTRA_ENGINE_SWITCH_SESSION_JSON, sessionJson)
-        }
-
+internal fun PlayerActivity.restartForEngineSwitch(picked: PlayerEngineKind) {
+    if (player == null || isFinishing || isDestroyed) return
+    val restart = Intent(this, PlayerActivity::class.java).putExtras(capturePlaybackState(picked))
     startActivity(restart)
+    transferringPlaylist = true
     finish()
 }
 
@@ -715,6 +787,56 @@ private fun PlayerActivity.currentHighlightPositions(): List<Long> {
     return highlightPositionsMs(autoSkipSegments, duration)
 }
 
+internal fun PlayerActivity.showPlaybackLoopDialog() {
+    val engine = player ?: return
+    val snapshot = timeline
+    val duration = engine.duration.takeIf { it > 0L } ?: currentViewDurationMs ?: 0L
+    if (currentCid <= 0L || initialSourcePending || duration <= 0L || engine.playbackState == Player.STATE_IDLE) {
+        AppToast.show(this, "请等待播放准备好后再标记")
+        return
+    }
+    // Freeze the displayed point while the user chooses, even if video keeps playing behind the menu.
+    val position = engine.currentPosition.coerceIn(0L, duration)
+    val now = formatHms(position)
+    val loop = snapshot.loop
+    val actions = buildList<Pair<String, () -> Unit>> {
+        fun mark(label: String, action: LoopAction) {
+            add(label to { applyLoopAction(action, position, duration) })
+        }
+        if (loop.startMs != null) {
+            mark(if (loop.active) "重新标记 B 点　$now" else "标记 B 点并循环　$now", LoopAction.END)
+        }
+        mark(if (loop.startMs == null) "标记 A 点　$now" else "重新标记 A 点　$now", LoopAction.START)
+        if (loop.active) mark("清除 B 点，保留 A 点", LoopAction.CHANGE_END)
+        if (loop.startMs != null) mark("清除当前标记", LoopAction.CLEAR)
+        SavedLoopMenu(this@showPlaybackLoopDialog).addActions(this)
+    }
+    showSettingsChoiceDialog(
+        title = if (loop.startMs == null) "A-B 片段循环" else "A-B 循环 · ${loop.status()}",
+        options = actions,
+        checkedIndex = 0,
+        label = { it.first },
+    ) { action ->
+        if (snapshot !== timeline || engine !== player || isFinishing || isDestroyed) return@showSettingsChoiceDialog
+        action.second()
+    }
+}
+
+internal fun PlayerActivity.showChaptersDialog() {
+    val engine = player ?: return
+    val currentTimeline = timeline
+    if (currentTimeline.chapters.isEmpty()) return
+    showSettingsChoiceDialog(
+        title = if (currentTimeline.chaptersFromDescription) "跳到章节 · 来自视频简介" else "跳到章节",
+        options = currentTimeline.chapters,
+        checkedIndex = ChapterNavigation.indexAt(currentTimeline.chapters, engine.currentPosition).coerceAtLeast(0),
+        label = { "${formatHms(it.startMs)}  ${it.title}" },
+    ) { chapter ->
+        if (timeline !== currentTimeline || engine !== player) return@showSettingsChoiceDialog
+        seekToNamedPoint(chapter.startMs, chapter.title)
+    }
+}
+
 private fun PlayerActivity.showHighlightsDialog() {
     val engine = player ?: return
     val highlights = currentHighlightPositions()
@@ -727,13 +849,7 @@ private fun PlayerActivity.showHighlightsDialog() {
         label = { formatHms(it) },
     ) { positionMs ->
         if (autoSkipToken != token || player !== engine || positionMs !in currentHighlightPositions()) return@showSettingsChoiceDialog
-        cancelPendingAutoResume(reason = "user_seek")
-        cancelPendingAutoSkip(reason = "user_seek", markIgnored = true)
-        cancelPendingAutoNext(reason = "user_seek", markCancelledByUser = false)
-        engine.seekTo(positionMs)
-        requestDanmakuSegmentsForPosition(positionMs, immediate = true)
-        hideSettingsPanel()
-        showSeekHint("已跳到精彩时刻 ${formatHms(positionMs)}", hold = false)
+        seekToNamedPoint(positionMs, "已跳到精彩时刻 " + formatHms(positionMs))
     }
 }
 
@@ -842,8 +958,7 @@ internal fun PlayerActivity.isPgcLikePlayback(): Boolean {
     val epId = currentEpId
     if (epId != null && epId > 0L) return true
     val src = pageListSource?.trim().orEmpty()
-    if (src.startsWith("Bangumi:")) return true
-    return false
+    return src.startsWith("Bangumi:") && playingIndexIn(pageListItems) >= 0
 }
 
 private fun PlayerActivity.defaultPlaybackModeCode(): String {
@@ -851,6 +966,9 @@ private fun PlayerActivity.defaultPlaybackModeCode(): String {
         if (isPgcLikePlayback()) {
             // PGC (番剧/影视) 默认按“播放合集/分P”处理，不受全局默认播放模式影响。
             AppPrefs.PLAYER_PLAYBACK_MODE_PARTS_LIST
+        } else if (pageListSource == blbl.cat3399.feature.video.HomePicks.SOURCE && playingIndexIn(pageListItems) >= 0) {
+            // An explicit queue should play in selection order without changing the user's global default.
+            AppPrefs.PLAYER_PLAYBACK_MODE_PAGE_LIST
         } else {
             BiliClient.prefs.playerPlaybackMode
         }
@@ -870,9 +988,10 @@ internal fun PlayerActivity.playbackModeSubtitle(): String {
 
 internal fun PlayerActivity.applyPlaybackMode(engine: BlblPlayerEngine) {
     engine.repeatMode =
-        when (resolvedPlaybackMode()) {
-            AppPrefs.PLAYER_PLAYBACK_MODE_LOOP_ONE -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
+        if (!timeline.loop.active && !sleepTimer.overridesRepeat && resolvedPlaybackMode() == AppPrefs.PLAYER_PLAYBACK_MODE_LOOP_ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
         }
     clearAutoNextState(reason = "mode_change", resetUserCancellation = true)
     maybeWarmUpAutoNextTarget()
@@ -888,13 +1007,6 @@ internal fun PlayerActivity.showPlaybackModeDialog() {
         checkedIndex = checked,
         label = PlayerPlaybackModes::label,
     ) { pickedCode -> applyPlaybackModeSetting(pickedCode, engine) }
-}
-
-internal fun PlayerActivity.pickSubtitleItem(items: List<SubtitleItem>): SubtitleItem? {
-    if (items.isEmpty()) return null
-    val preferred = resolvedSubtitleLangCode()
-    if (preferred == "auto" || preferred.isBlank()) return items.first()
-    return items.firstOrNull { it.lan.equals(preferred, ignoreCase = true) } ?: items.first()
 }
 
 internal fun PlayerActivity.subtitleLangSubtitle(): String {
@@ -918,34 +1030,29 @@ internal fun PlayerActivity.showSubtitleLangDialog() {
         AppToast.show(this, "当前播放器内核不支持字幕")
         return
     }
-    if (subtitleItems.isEmpty()) {
-        AppToast.show(this, "该视频暂无字幕")
+    val available = subtitleItems
+    if (available.isEmpty()) {
+        val message = when {
+            subtitleLoadJob?.isActive == true -> "字幕加载中"
+            !subtitleAvailabilityKnown -> "请先打开字幕列表或开启字幕"
+            else -> "该视频暂无字幕"
+        }
+        AppToast.show(this, message)
         return
     }
-    val autoLabel = "自动（取第一个）"
-    val items =
-        buildList {
-            add(autoLabel)
-            subtitleItems.forEach { add(it.lanDoc) }
-        }
-    val effective = resolvedSubtitleLangCode()
-    val currentLabel =
-        when {
-            effective.equals("auto", ignoreCase = true) || effective.isBlank() -> autoLabel
-            else -> subtitleItems.firstOrNull { it.lan.equals(effective, ignoreCase = true) }?.lanDoc ?: subtitleItems.first().lanDoc
-        }
-    val checked = items.indexOf(currentLabel).coerceAtLeast(0)
+    val request = subtitleRequest()
+    val effective = resolvedSubtitleLangCode().ifBlank { "auto" }
+    val codes = listOf("auto") + available.map { it.lan }
+    val checked = codes.indexOfFirst { it.equals(effective, ignoreCase = true) }.takeIf { it >= 0 } ?: 1
     showSettingsSingleChoiceDialog(
         title = "字幕语言",
-        items = items,
+        items = listOf("自动（取第一个）") + available.map { it.lanDoc },
         checkedIndex = checked,
     ) { which, _ ->
-        val chosen = items.getOrNull(which).orEmpty()
-        val pickedCode =
-            when {
-                chosen.startsWith("自动") -> "auto"
-                else -> subtitleItems.firstOrNull { it.lanDoc == chosen }?.lan ?: subtitleItems.first().lan
-            }
+        if (!request.isCurrent(this) || subtitleItems !== available || (player as? ExoPlayerEngine)?.exoPlayer !== exo) {
+            return@showSettingsSingleChoiceDialog
+        }
+        val pickedCode = codes.getOrNull(which) ?: return@showSettingsSingleChoiceDialog
         applySubtitleLanguageSetting(pickedCode, exo)
     }
 }
@@ -1029,6 +1136,7 @@ private fun PlayerActivity.applySubtitleStyle(subtitleView: SubtitleView) {
     // Keep SubtitleView's own bottomPaddingFraction at 0 to avoid double-applying spacing.
     subtitleView.setBottomPaddingFraction(0f)
     applySubtitlePaddingFraction(subtitleView, bottomPaddingFraction)
+    binding.danmakuView.invalidate()
 
     val bgOpacity =
         session.subtitleBackgroundOpacity
@@ -1082,6 +1190,101 @@ internal fun PlayerActivity.applySubtitleTextSize() {
             .let { if (it.isFinite()) it else 26f }
             .coerceIn(10f, 60f)
     subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    binding.danmakuView.invalidate()
+}
+
+private fun PlayerActivity.danmakuLimitText(limit: Int): String =
+    if (limit == 0) getString(R.string.vod_dm_unlimited) else getString(R.string.vod_dm_limit_value, limit)
+
+private fun PlayerActivity.showDanmakuLimit() {
+    val limits = DanmakuLocalRules.visibleLimits
+    showSettingsChoiceDialog(
+        title = getString(R.string.vod_dm_limit),
+        options = limits,
+        checkedIndex = limits.indexOf(session.danmaku.localRules.maxVisible),
+        label = { danmakuLimitText(it) },
+    ) { limit ->
+        applyDanmakuSettingValue(
+            value = limit,
+            updateDanmaku = { copy(localRules = localRules.copy(maxVisible = it)) },
+            syncToGlobal = { danmakuMaxVisible = it },
+            afterApplied = { binding.danmakuView.invalidate() },
+        )
+    }
+}
+
+private fun PlayerActivity.danmakuProtectionText(mode: DanmakuSubtitleProtection): String =
+    getString(when (mode) {
+        DanmakuSubtitleProtection.OFF -> R.string.vod_dm_subtitle_off
+        DanmakuSubtitleProtection.AUTO -> R.string.vod_dm_subtitle_auto
+        DanmakuSubtitleProtection.ALWAYS -> R.string.vod_dm_subtitle_always
+    })
+
+private fun PlayerActivity.showDanmakuSubtitleProtection() {
+    showSettingsChoiceDialog(
+        title = getString(R.string.vod_dm_subtitle),
+        options = DanmakuSubtitleProtection.entries,
+        checkedIndex = session.danmaku.localRules.subtitleProtection.ordinal,
+        label = { danmakuProtectionText(it) },
+    ) { mode ->
+        applyDanmakuSettingValue(
+            value = mode,
+            updateDanmaku = { copy(localRules = localRules.copy(subtitleProtection = it)) },
+            syncToGlobal = { danmakuSubtitleProtection = it.key },
+            afterApplied = { binding.danmakuView.invalidate() },
+        )
+    }
+}
+
+private fun PlayerActivity.showDanmakuKeywords() {
+    val owner = BiliClient.profileKey()
+    val rules = DanmakuLocalRules.fromPrefs(BiliClient.prefs)
+    fun valid() = !isFinishing && !isDestroyed && owner == BiliClient.profileKey()
+    fun save(words: List<String>) {
+        if (!valid()) return
+        BiliClient.prefs.danmakuBlockedKeywords = words
+        applyDanmakuSettingValue(
+            value = words,
+            updateDanmaku = { copy(localRules = localRules.copy(keywords = it)) },
+            afterApplied = { binding.danmakuView.invalidate() },
+        )
+    }
+
+    fun edit(index: Int?) {
+        val existing = index?.let { rules.keywords.getOrNull(it) }
+        AppPopup.input(
+            context = this,
+            title = getString(if (existing == null) R.string.vod_dm_keyword_add else R.string.vod_dm_keyword_edit),
+            initial = existing.orEmpty(),
+            hint = getString(R.string.vod_dm_keyword_hint),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            neutralText = if (existing == null) null else getString(R.string.vod_dm_keyword_remove),
+            onNeutral = { rules.editKeywords(index, "")?.let(::save) },
+            validate = { text ->
+                val ok = rules.editKeywords(index, text) != null
+                if (!ok) AppToast.show(this, getString(R.string.vod_dm_keyword_invalid,
+                    DanmakuLocalRules.MAX_KEYWORDS, DanmakuLocalRules.MAX_KEYWORD_LENGTH))
+                ok
+            },
+            onPositive = { text -> rules.editKeywords(index, text)?.let(::save) },
+            onDismiss = { if (valid()) restoreSettingsPanelFocusByKey(PlayerSettingKeys.DANMAKU_LOCAL_KEYWORDS) },
+        )
+    }
+
+    if (rules.keywords.isEmpty()) return edit(null)
+    val choices = listOf(getString(R.string.vod_dm_keyword_add)) + rules.keywords + getString(R.string.vod_dm_keyword_clear)
+    showSettingsSingleChoiceDialog(getString(R.string.vod_dm_keywords), choices, 0) { position, _ ->
+        if (!valid()) return@showSettingsSingleChoiceDialog
+        when (position) {
+            0 -> edit(null)
+            choices.lastIndex -> AppPopup.confirm(
+                context = this, title = getString(R.string.vod_dm_keyword_clear),
+                message = getString(R.string.vod_dm_keyword_confirm), preferCancel = true,
+                onPositive = { save(emptyList()) },
+            )
+            else -> edit(position - 1)
+        }
+    }
 }
 
 internal fun PlayerActivity.showDanmakuOpacityDialog() {

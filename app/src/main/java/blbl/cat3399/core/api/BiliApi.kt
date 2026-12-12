@@ -194,6 +194,10 @@ object BiliApi {
         val setting: DanmakuWebSetting?,
     )
 
+    enum class HistoryType(val wireName: String) {
+        ALL("all"), VIDEO("archive"), LIVE("live")
+    }
+
     data class HistoryCursor(
         val max: Long,
         val business: String?,
@@ -276,8 +280,9 @@ object BiliApi {
         keyword: String,
         page: Int = 1,
         order: String = "totalrank",
+        filters: VideoSearchFilters = VideoSearchFilters(),
     ): PagedResult<VideoCard> {
-        return SearchApi.searchVideo(keyword = keyword, page = page, order = order)
+        return SearchApi.searchVideo(keyword = keyword, page = page, order = order, filters = filters)
     }
 
     suspend fun searchMediaFt(
@@ -414,36 +419,43 @@ object BiliApi {
         business: String? = null,
         viewAt: Long = 0,
         ps: Int = 24,
+        type: HistoryType = HistoryType.ALL,
     ): HistoryPage {
         val params = mutableMapOf(
+            "type" to type.wireName,
             "max" to max.coerceAtLeast(0).toString(),
             "view_at" to viewAt.coerceAtLeast(0).toString(),
             "ps" to ps.coerceIn(1, 30).toString(),
         )
         if (!business.isNullOrBlank()) params["business"] = business
         val url = BiliClient.withQuery("https://api.bilibili.com/x/web-interface/history/cursor", params)
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val cursorObj = data.optJSONObject("cursor")
+        val data = requireListData(BiliClient.getJson(url), "history")
+        return withContext(Dispatchers.Default) { parseHistoryPage(data, type) }
+    }
+
+    internal fun parseHistoryPage(data: JSONObject, type: HistoryType): HistoryPage {
+        val rawCursor = data.optJSONObject("cursor")
+        val terminal = rawCursor?.optLong("max", -1L) == 0L && rawCursor.optLong("view_at", 0L) == 0L
+        val list = data.libraryRows(emptyPage = data.has("list") && terminal)
+        check(list.length() == 0 || (0 until list.length()).any {
+            !list.optJSONObject(it)?.optJSONObject("history")?.optString("business").isNullOrBlank()
+        }) { "history_invalid_entries" }
+        // Article-only pages can still have a successor. Only a raw empty page ends the chain.
         val cursor =
-            cursorObj?.let {
+            rawCursor?.takeIf { list.length() > 0 }?.let {
                 HistoryCursor(
                     max = it.optLong("max"),
                     business = it.optString("business", "").takeIf { s -> s.isNotBlank() },
                     viewAt = it.optLong("view_at"),
                 )
             }
-        val list = data.optJSONArray("list") ?: JSONArray()
-        val items = withContext(Dispatchers.Default) { parseHistoryEntries(list) }
-        return HistoryPage(items = items, cursor = cursor)
+        return HistoryPage(
+            items = parseHistoryEntries(list, type),
+            cursor = cursor?.takeIf { it.max > 0 || it.viewAt > 0 },
+        )
     }
 
-    private fun parseHistoryEntries(list: JSONArray): List<HistoryEntry> {
+    private fun parseHistoryEntries(list: JSONArray, type: HistoryType): List<HistoryEntry> {
         val out = ArrayList<HistoryEntry>(list.length())
         for (i in 0 until list.length()) {
             val obj = list.optJSONObject(i) ?: continue
@@ -451,9 +463,13 @@ object BiliApi {
             when (val businessType = history.optString("business", "")) {
                 "archive",
                 "pgc",
-                -> parseHistoryVideoCard(obj, history, businessType)?.let { out += HistoryEntry.Video(it) }
+                -> if (type != HistoryType.LIVE) {
+                    parseHistoryVideoCard(obj, history, businessType)?.let { out += HistoryEntry.Video(it) }
+                }
 
-                "live" -> parseHistoryLiveRoom(obj, history)?.let { out += HistoryEntry.Live(it) }
+                "live" -> if (type != HistoryType.VIDEO) {
+                    parseHistoryLiveRoom(obj, history)?.let { out += HistoryEntry.Live(it) }
+                }
             }
         }
         return out
@@ -608,41 +624,27 @@ object BiliApi {
                 "web_location" to "333.1387",
             ),
         )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val list = json.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+        val list = requireListData(BiliClient.getJson(url), "fav_folders").libraryRows()
         val folders = withContext(Dispatchers.Default) {
             val out = ArrayList<FavFolder>(list.length())
+            val seen = HashSet<Long>()
             for (i in 0 until list.length()) {
                 val obj = list.optJSONObject(i) ?: continue
                 val mediaId = obj.optLong("id").takeIf { it > 0 } ?: continue
+                if (!seen.add(mediaId)) continue
                 out.add(
                     FavFolder(
                         mediaId = mediaId,
                         title = obj.optString("title", ""),
-                        coverUrl = obj.optString("cover").takeIf { it.isNotBlank() },
+                        coverUrl = (obj.opt("cover") as? String)?.takeIf { it.isNotBlank() },
                         mediaCount = obj.optInt("media_count", 0),
                     ),
                 )
             }
+            check(out.isNotEmpty() || list.length() == 0) { "fav_folders_invalid_entries" }
             out
         }
-        val missingIndices = folders.withIndex().filter { it.value.coverUrl.isNullOrBlank() }.map { it.index }
-        if (missingIndices.isEmpty()) return folders
-
-        val enriched = folders.toMutableList()
-        for (idx in missingIndices) {
-            val f = folders[idx]
-            val info = runCatching { favFolderInfo(f.mediaId) }.getOrNull()
-            if (info != null && !info.coverUrl.isNullOrBlank()) {
-                enriched[idx] = f.copy(coverUrl = info.coverUrl)
-            }
-        }
-        return enriched
+        return folders.withFolderCovers { id -> favFolderInfo(id)?.coverUrl }
     }
 
     data class FavFolderWithState(
@@ -724,28 +726,20 @@ object BiliApi {
         selectLike: Boolean = false,
     ) = VideoApi.coinAdd(bvid = bvid, aid = aid, multiply = multiply, selectLike = selectLike)
 
+    private val FAVORITE_HIGHLIGHT = Regex("""</?em(?: [^>]*)?>""", RegexOption.IGNORE_CASE)
+
     suspend fun favFolderResources(
         mediaId: Long,
         pn: Int = 1,
         ps: Int = 20,
+        query: FavoriteQuery = FavoriteQuery(),
     ): HasMorePage<VideoCard> {
         val url = BiliClient.withQuery(
             "https://api.bilibili.com/x/v3/fav/resource/list",
-            mapOf(
-                "media_id" to mediaId.toString(),
-                "pn" to pn.coerceAtLeast(1).toString(),
-                "ps" to ps.coerceIn(1, 20).toString(),
-                "platform" to "web",
-            ),
+            query.parameters(mediaId, pn, ps),
         )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val medias = data.optJSONArray("medias") ?: JSONArray()
+        val data = requireListData(BiliClient.getJson(url), "fav_resources")
+        val medias = data.folderMediaRows(query, pn)
         val hasMore = data.optBoolean("has_more", false)
         val total = data.optJSONObject("info")?.optInt("media_count", 0) ?: 0
         val cards =
@@ -753,7 +747,7 @@ object BiliApi {
                 val out = ArrayList<VideoCard>(medias.length())
                 for (i in 0 until medias.length()) {
                     val obj = medias.optJSONObject(i) ?: continue
-                    val bvid = obj.optString("bvid", "").trim()
+                    val bvid = (obj.opt("bvid") as? String)?.trim().orEmpty()
                     if (bvid.isBlank()) continue
                     val upper = obj.optJSONObject("upper") ?: JSONObject()
                     val cnt = obj.optJSONObject("cnt_info") ?: JSONObject()
@@ -761,8 +755,9 @@ object BiliApi {
                     out.add(
                         VideoCard(
                             bvid = bvid,
+                            aid = obj.optLong("id").takeIf { it > 0 && obj.optInt("type", 2) == 2 },
                             cid = obj.optLong("cid").takeIf { it > 0 },
-                            title = obj.optString("title", ""),
+                            title = obj.optString("title", "").replace(FAVORITE_HIGHLIGHT, ""),
                             coverUrl = obj.optString("cover", ""),
                             durationSec = obj.optInt("duration", 0),
                             ownerName = upper.optString("name", ""),
@@ -775,6 +770,10 @@ object BiliApi {
                         ),
                     )
                 }
+                // Deleted or unavailable entries can have a valid resource id but no BV number.
+                check(out.isNotEmpty() || medias.length() == 0 || (0 until medias.length()).any {
+                    (medias.optJSONObject(it)?.optLong("id") ?: 0L) > 0L
+                }) { "fav_resources_invalid_entries" }
                 out
             }
         return HasMorePage(items = cards, page = pn.coerceAtLeast(1), hasMore = hasMore, total = total)
@@ -797,69 +796,68 @@ object BiliApi {
             ),
         )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val list = data.optJSONArray("list") ?: JSONArray()
+        return withContext(Dispatchers.Default) { parseBangumiFollowList(json, pn.coerceAtLeast(1), ps.coerceIn(1, 30)) }
+    }
+
+    internal fun parseBangumiFollowList(json: JSONObject, pn: Int, ps: Int): PagedResult<BangumiSeason> {
+        val data = requireListData(json, "bangumi_follow")
+        val list = data.optJSONArray("list")
+            ?: if (data.isNull("list") && data.optInt("total", -1) == 0) JSONArray() else error("bangumi_follow_missing_list")
         val total = data.optInt("total", 0)
         val page = data.optInt("pn", pn)
+        check(page == pn) { "bangumi_follow_wrong_page" }
         val pageSize = data.optInt("ps", ps)
         val pages = if (pageSize <= 0) 0 else ((total + pageSize - 1) / pageSize)
-        val items =
-            withContext(Dispatchers.Default) {
-                val out = ArrayList<BangumiSeason>(list.length())
-                for (i in 0 until list.length()) {
-                    val obj = list.optJSONObject(i) ?: continue
-                    val seasonId = obj.optLong("season_id").takeIf { it > 0 } ?: continue
-                    val progressAny = obj.opt("progress")
-                    val progressObj = progressAny as? JSONObject
-                    val progressText =
-                        when (progressAny) {
-                            is JSONObject -> {
-                                progressAny.optString("index_show").takeIf { it.isNotBlank() }
-                                    ?: progressAny.optInt("last_ep_index").takeIf { it > 0 }?.let { "看到第${it}话" }
-                            }
-                            is String -> progressAny.takeIf { it.isNotBlank() }
-                            else -> null
-                        }
-                    val progressLastEpId =
-                        progressObj?.optLong("last_ep_id")?.takeIf { it > 0 }
-                            ?: progressObj?.optLong("last_epid")?.takeIf { it > 0 }
-                            ?: obj.optLong("last_ep_id").takeIf { it > 0 }
-                    out.add(
-                        BangumiSeason(
-                            seasonId = seasonId,
-                            seasonTypeName = obj.optString("season_type_name").takeIf { it.isNotBlank() },
-                            title = obj.optString("title", ""),
-                            coverUrl = obj.optString("cover").takeIf { it.isNotBlank() },
-                            badge =
-                                normalizeBadgeText(obj.optString("badge"))
-                                    ?: normalizeBadgeText(obj.optJSONObject("badge_info")?.optString("text"))
-                                    ?: normalizeBadgeText(obj.optJSONObject("badgeInfo")?.optString("text")),
-                            badgeEp =
-                                normalizeBadgeText(obj.optString("badge_ep"))
-                                    ?: normalizeBadgeText(obj.optString("badgeEp"))
-                                    ?: normalizeBadgeText(obj.optJSONObject("badge_ep_info")?.optString("text"))
-                                    ?: normalizeBadgeText(obj.optJSONObject("badgeEpInfo")?.optString("text"))
-                                    ?: obj.optJSONObject("new_ep")?.let { newEp ->
-                                        normalizeBadgeText(newEp.optString("badge"))
-                                            ?: normalizeBadgeText(newEp.optJSONObject("badge_info")?.optString("text"))
-                                            ?: normalizeBadgeText(newEp.optJSONObject("badgeInfo")?.optString("text"))
-                                    },
-                            progressText = progressText,
-                            totalCount = obj.optInt("total_count").takeIf { it > 0 },
-                            isFinish = obj.optInt("is_finish", -1).takeIf { it >= 0 }?.let { it == 1 },
-                            newestEpIndex = obj.optInt("newest_ep_index").takeIf { it > 0 },
-                            lastEpIndex = obj.optInt("last_ep_index").takeIf { it > 0 },
-                            lastEpId = progressLastEpId,
-                        ),
-                    )
-                }
-                out
-            }
+        check(list.length() > 0 || pn > pages) { "bangumi_follow_empty_page" }
+        val items = ArrayList<BangumiSeason>(list.length())
+        for (i in 0 until list.length()) {
+            val obj = list.optJSONObject(i) ?: continue
+            val seasonId = obj.optLong("season_id").takeIf { it > 0 } ?: continue
+            val progressAny = obj.opt("progress")
+            val progressObj = progressAny as? JSONObject
+            val lastEpIndex = progressObj?.optInt("last_ep_index")?.takeIf { it > 0 }
+                ?: obj.optInt("last_ep_index").takeIf { it > 0 }
+            val progressText =
+                when (progressAny) {
+                    is JSONObject -> progressAny.opt("index_show") as? String
+                    is String -> progressAny
+                    else -> null
+                }?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                    ?: lastEpIndex?.let { "看到第${it}话" }
+            val progressLastEpId =
+                progressObj?.optLong("last_ep_id")?.takeIf { it > 0 }
+                    ?: progressObj?.optLong("last_epid")?.takeIf { it > 0 }
+                    ?: obj.optLong("last_ep_id").takeIf { it > 0 }
+            items.add(
+                BangumiSeason(
+                    seasonId = seasonId,
+                    seasonTypeName = obj.optString("season_type_name").takeIf { it.isNotBlank() },
+                    title = obj.optString("title", ""),
+                    coverUrl = obj.optString("cover").takeIf { it.isNotBlank() },
+                    badge =
+                        normalizeBadgeText(obj.optString("badge"))
+                            ?: normalizeBadgeText(obj.optJSONObject("badge_info")?.optString("text"))
+                            ?: normalizeBadgeText(obj.optJSONObject("badgeInfo")?.optString("text")),
+                    badgeEp =
+                        normalizeBadgeText(obj.optString("badge_ep"))
+                            ?: normalizeBadgeText(obj.optString("badgeEp"))
+                            ?: normalizeBadgeText(obj.optJSONObject("badge_ep_info")?.optString("text"))
+                            ?: normalizeBadgeText(obj.optJSONObject("badgeEpInfo")?.optString("text"))
+                            ?: obj.optJSONObject("new_ep")?.let { newEp ->
+                                normalizeBadgeText(newEp.optString("badge"))
+                                    ?: normalizeBadgeText(newEp.optJSONObject("badge_info")?.optString("text"))
+                                    ?: normalizeBadgeText(newEp.optJSONObject("badgeInfo")?.optString("text"))
+                            },
+                    progressText = progressText,
+                    totalCount = obj.optInt("total_count").takeIf { it > 0 },
+                    isFinish = obj.optInt("is_finish", -1).takeIf { it >= 0 }?.let { it == 1 },
+                    newestEpIndex = obj.optInt("newest_ep_index").takeIf { it > 0 },
+                    lastEpIndex = lastEpIndex,
+                    lastEpId = progressLastEpId,
+                ),
+            )
+        }
+        check(list.length() == 0 || items.isNotEmpty()) { "bangumi_follow_invalid_items" }
         return PagedResult(items = items, page = page, pages = pages, total = total)
     }
 
@@ -1151,8 +1149,7 @@ object BiliApi {
         }
     }
 
-    private fun parsePgcPageToBangumiSeasons(json: JSONObject): CursorPage<BangumiSeason> {
-        val result = json.optJSONObject("result") ?: JSONObject()
+    private fun parsePgcPageToBangumiSeasons(result: JSONObject): CursorPage<BangumiSeason> {
         val hasNext = result.optInt("has_next", 0) == 1
         val nextCursor = result.optString("next_cursor").trim().takeIf { it.isNotBlank() }
         val modules = result.optJSONArray("modules") ?: JSONArray()
@@ -1279,6 +1276,23 @@ object BiliApi {
         return CursorPage(items = items, hasNext = hasNext, nextCursor = nextCursor)
     }
 
+    private fun requireListData(json: JSONObject, endpoint: String, field: String = "data"): JSONObject {
+        val code = json.optInt("code", -1)
+        if (code != 0) throw BiliApiException(code, json.optString("message", json.optString("msg", "")))
+        return json.optJSONObject(field) ?: error("${endpoint}_missing_$field")
+    }
+
+    internal fun requireBangumiData(json: JSONObject): JSONObject = requirePgcModules(json, "bangumi", "data")
+
+    internal fun requireCinemaData(json: JSONObject): JSONObject = requirePgcModules(json, "cinema", "result")
+
+    private fun requirePgcModules(json: JSONObject, endpoint: String, field: String): JSONObject {
+        val data = requireListData(json, endpoint, field)
+        val empty = data.has("modules") && data.isNull("modules") && data.optInt("has_next", -1) == 0
+        check(empty || data.optJSONArray("modules") != null) { "${endpoint}_invalid_modules" }
+        return data
+    }
+
     suspend fun pgcBangumiPage(cursor: String? = null, build: Int = PGC_PAGE_BUILD_DEFAULT): CursorPage<BangumiSeason> {
         val safeCursor = cursor?.trim()?.takeIf { it.isNotBlank() } ?: "0"
         val params = LinkedHashMap<String, String>(4)
@@ -1291,13 +1305,7 @@ object BiliApi {
                 "https://api.bilibili.com/pgc/page/pc/bangumi/tab",
                 params,
             )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val data = json.optJSONObject("data") ?: JSONObject()
+        val data = requireBangumiData(BiliClient.getJson(url))
         return withContext(Dispatchers.Default) { parsePgcPcBangumiTabToBangumiSeasons(data) }
     }
 
@@ -1307,13 +1315,8 @@ object BiliApi {
         params["build"] = build.toString()
         cursor?.trim()?.takeIf { it.isNotBlank() }?.let { params["cursor"] = it }
         val url = BiliClient.withQuery("https://api.bilibili.com/pgc/page/cinema/tab", params)
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        return withContext(Dispatchers.Default) { parsePgcPageToBangumiSeasons(json) }
+        val result = requireCinemaData(BiliClient.getJson(url))
+        return withContext(Dispatchers.Default) { parsePgcPageToBangumiSeasons(result) }
     }
 
     suspend fun recommend(
@@ -1454,10 +1457,11 @@ object BiliApi {
     suspend fun dmViewSubtitles(aid: Long, cid: Long): List<VideoSubtitle> =
         blbl.cat3399.core.api.video.app.DmViewGrpcApi.subtitles(aid = aid, cid = cid)
 
-    suspend fun historyReport(aid: Long, cid: Long, progressSec: Long, platform: String = "android") =
-        VideoApi.historyReport(aid = aid, cid = cid, progressSec = progressSec, platform = platform)
+    suspend fun historyReport(profile: String, aid: Long, cid: Long, progressSec: Long, platform: String = "android") =
+        VideoApi.historyReport(profile = profile, aid = aid, cid = cid, progressSec = progressSec, platform = platform)
 
     suspend fun webHeartbeat(
+        profile: String,
         aid: Long? = null,
         bvid: String? = null,
         cid: Long? = null,
@@ -1468,6 +1472,7 @@ object BiliApi {
         subType: Int? = null,
         playType: Int = 0,
     ) = VideoApi.webHeartbeat(
+        profile = profile,
         aid = aid,
         bvid = bvid,
         cid = cid,
@@ -1586,6 +1591,15 @@ object BiliApi {
         return followingsPage(vmid = vmid, pn = pn, ps = ps, order = order).items
     }
 
+    internal fun requireFollowingsData(json: JSONObject): JSONObject {
+        val data = requireListData(json, "followings")
+        val total = data.optInt("total", -1)
+        // An empty account can use list:null, or omit the list with an explicit zero total.
+        val empty = data.isNull("list") && (total == 0 || (total < 0 && data.has("list")))
+        check(empty || data.optJSONArray("list") != null) { "followings_invalid_list" }
+        return data
+    }
+
     suspend fun followingsPage(
         vmid: Long,
         pn: Int = 1,
@@ -1616,13 +1630,7 @@ object BiliApi {
                 "Referer" to "https://www.bilibili.com/",
             ),
         )
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-
-        val data = json.optJSONObject("data") ?: JSONObject()
+        val data = requireFollowingsData(json)
         val list = data.optJSONArray("list") ?: JSONArray()
         val total = data.optInt("total", 0)
         val page = pn.coerceAtLeast(1)
@@ -1810,6 +1818,16 @@ object BiliApi {
         return cards
     }
 
+    internal fun requireDynamicFeedData(json: JSONObject): JSONObject {
+        val code = json.optInt("code", -1)
+        if (code != 0) throw BiliApiException(code, json.optString("message", json.optString("msg", "")))
+        val data = json.optJSONObject("data") ?: error("dynamic_feed_missing_data")
+        // An empty account can have a null list, but an error payload must not erase the feed.
+        val empty = data.has("items") && data.isNull("items") && !data.optBoolean("has_more", false)
+        check(empty || data.optJSONArray("items") != null) { "dynamic_feed_invalid_items" }
+        return data
+    }
+
     suspend fun dynamicAllVideo(offset: String? = null): DynamicPage {
         val params = mutableMapOf(
             "type" to "video",
@@ -1819,7 +1837,7 @@ object BiliApi {
         if (!offset.isNullOrBlank()) params["offset"] = offset
         val url = BiliClient.withQuery("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all", params)
         val json = BiliClient.getJson(url)
-        val data = json.optJSONObject("data") ?: JSONObject()
+        val data = requireDynamicFeedData(json)
         val hasMore = data.optBoolean("has_more", false)
         val items = data.optJSONArray("items") ?: JSONArray()
         return withContext(Dispatchers.Default) {
@@ -1947,6 +1965,19 @@ object BiliApi {
         return DynamicPage(cards, nextOffset)
     }
 
+    internal fun requireArchiveData(json: JSONObject): JSONObject {
+        val data = requireListData(json, "archive")
+        val list = data.optJSONObject("list")
+        val count = data.optJSONObject("page")?.optInt("count", -1) ?: -1
+        val empty = if (list == null) {
+            data.isNull("list") && count == 0
+        } else {
+            list.isNull("vlist") && (count == 0 || (count < 0 && list.has("vlist")))
+        }
+        check(empty || list?.optJSONArray("vlist") != null) { "archive_invalid_list" }
+        return data
+    }
+
     suspend fun spaceArcSearchPage(
         mid: Long,
         pn: Int = 1,
@@ -1973,16 +2004,8 @@ object BiliApi {
             }
         val keys = BiliClient.ensureWbiKeys()
         val url = BiliClient.signedWbiUrl(path = "/x/space/wbi/arc/search", params = params, keys = keys)
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val list = data.optJSONObject("list") ?: JSONObject()
-        val vlist = list.optJSONArray("vlist") ?: JSONArray()
+        val data = requireArchiveData(BiliClient.getJson(url))
+        val vlist = data.optJSONObject("list")?.optJSONArray("vlist") ?: JSONArray()
         val total = data.optJSONObject("page")?.optInt("count", 0) ?: 0
         return withContext(Dispatchers.Default) {
             val out = parseSpaceArcSearchVideoCards(vlist)

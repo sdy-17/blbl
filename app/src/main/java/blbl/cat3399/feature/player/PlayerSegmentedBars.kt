@@ -33,6 +33,12 @@ class SegmentedSeekBar : AppCompatSeekBar {
     private val poiMarkerHalfWidthPx = (context.resources.displayMetrics.density * 1.5f).coerceAtLeast(1f)
 
     private var segments: List<SegmentMark> = emptyList()
+    private val timelineLayer = TimelineLayer()
+
+    internal fun setTimeline(chapters: FloatArray, heat: FloatArray, loopMarks: FloatArray) {
+        timelineLayer.set(chapters, heat, loopMarks)
+        invalidate()
+    }
 
     private val tmpRect = RectF()
 
@@ -105,7 +111,7 @@ class SegmentedSeekBar : AppCompatSeekBar {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (segments.isEmpty()) return
+        if (segments.isEmpty() && timelineLayer.empty) return
 
         val bounds = progressDrawable?.bounds ?: return
         val top = bounds.top.toFloat()
@@ -117,6 +123,7 @@ class SegmentedSeekBar : AppCompatSeekBar {
         val rightBase = (width.toFloat() - rightInset)
         val range = rightBase - leftBase
         if (range <= 1f) return
+        timelineLayer.draw(canvas, this, top, bottom, leftBase, range)
 
         drawSegments(canvas = canvas, top = top, bottom = bottom, leftBase = leftBase, rightBase = rightBase, range = range, poiOnly = false)
         drawSegments(canvas = canvas, top = top, bottom = bottom, leftBase = leftBase, rightBase = rightBase, range = range, poiOnly = true)
@@ -183,6 +190,12 @@ class SegmentedProgressBar : ProgressBar {
     private val poiMarkerHalfWidthPx = (context.resources.displayMetrics.density * 1.5f).coerceAtLeast(1f)
 
     private var segments: List<SegmentMark> = emptyList()
+    private val timelineLayer = TimelineLayer()
+
+    internal fun setTimeline(chapters: FloatArray, heat: FloatArray, loopMarks: FloatArray) {
+        timelineLayer.set(chapters, heat, loopMarks)
+        invalidate()
+    }
 
     private val tmpRect = RectF()
 
@@ -303,6 +316,7 @@ class SegmentedProgressBar : ProgressBar {
         val leftBase = bounds.left.toFloat()
         val rightBase = bounds.right.toFloat()
         val range = rightBase - leftBase
+        if (range > 1f) timelineLayer.draw(canvas, this, top, bottom, leftBase, range)
         if (range > 1f && segments.isNotEmpty()) {
             drawSegments(canvas = canvas, top = top, bottom = bottom, leftBase = leftBase, rightBase = rightBase, range = range, poiOnly = false)
             drawSegments(canvas = canvas, top = top, bottom = bottom, leftBase = leftBase, rightBase = rightBase, range = range, poiOnly = true)

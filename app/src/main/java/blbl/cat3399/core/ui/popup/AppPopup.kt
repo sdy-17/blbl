@@ -40,8 +40,7 @@ object AppPopup {
             val activity = context.findActivity() ?: return@runOnMainOrPost null
             val dialogContext = activity.userScaledContext()
             val tv =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_message, null, false) as TextView
+                PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
             tv.text = message
             PopupHost.from(activity).showModal(
                 title = title,
@@ -66,14 +65,14 @@ object AppPopup {
         cancelable: Boolean = true,
         onPositive: (() -> Unit)? = null,
         onNegative: (() -> Unit)? = null,
+        preferCancel: Boolean = false,
         onDismiss: (() -> Unit)? = null,
     ): PopupHandle? {
         return runOnMainOrPost {
             val activity = context.findActivity() ?: return@runOnMainOrPost null
             val dialogContext = activity.userScaledContext()
             val tv =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_message, null, false) as TextView
+                PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
             tv.text = message
             PopupHost.from(activity).showModal(
                 title = title,
@@ -84,7 +83,7 @@ object AppPopup {
                         PopupAction(role = PopupActionRole.NEGATIVE, text = negativeText) { onNegative?.invoke() },
                         PopupAction(role = PopupActionRole.POSITIVE, text = positiveText) { onPositive?.invoke() },
                     ),
-                preferredActionRole = PopupActionRole.POSITIVE,
+                preferredActionRole = if (preferCancel) PopupActionRole.NEGATIVE else PopupActionRole.POSITIVE,
                 onDismiss = onDismiss,
             )
         }
@@ -117,6 +116,13 @@ object AppPopup {
                     setSelection(text?.length ?: 0)
                     this.hint = hint
                     this.inputType = inputType
+                    if (inputType and InputType.TYPE_MASK_VARIATION == InputType.TYPE_TEXT_VARIATION_PASSWORD) {
+                        isSaveEnabled = false
+                        if (android.os.Build.VERSION.SDK_INT >= 26) {
+                            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                        }
+                    }
                     this.minLines = minLines.coerceAtLeast(1)
                 }
 
@@ -189,8 +195,7 @@ object AppPopup {
             }
 
             val view =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_choice_list, null, false)
+                PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_choice_list)
             val recycler = view.findViewById<RecyclerView>(R.id.recycler)
             recycler.layoutManager = LinearLayoutManager(dialogContext)
 
@@ -272,8 +277,7 @@ object AppPopup {
             }
 
             val view =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_choice_list, null, false)
+                PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_choice_list)
             val recycler = view.findViewById<RecyclerView>(R.id.recycler)
             recycler.layoutManager = LinearLayoutManager(dialogContext)
 
@@ -333,8 +337,7 @@ object AppPopup {
         val dialogContext = activity.userScaledContext()
 
         val view =
-            LayoutInflater.from(dialogContext)
-                .inflate(R.layout.dialog_test_update_progress, null, false)
+            PopupHost.from(activity).inflateContent(dialogContext, R.layout.dialog_test_update_progress)
         val tvStatus = view.findViewById<TextView>(R.id.tv_status)
         val progress = view.findViewById<LinearProgressIndicator>(R.id.progress)
         tvStatus.text = status
@@ -524,7 +527,7 @@ object AppPopup {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
     private fun Context.findActivity(): ComponentActivity? {
-        var current: Context? = this
+        var current: Context? = blbl.cat3399.core.ui.UiUserScale.unwrap(this)
         while (current is ContextWrapper) {
             if (current is ComponentActivity) return current
             current = current.baseContext
@@ -560,8 +563,7 @@ object AppPopup {
                 position = position,
                 itemCount = items.size,
                 onClick = {
-                    checkedIndex = position
-                    notifyDataSetChanged()
+                    // The single-choice dialog dismisses immediately after this selection.
                     onPick(position)
                 },
             )

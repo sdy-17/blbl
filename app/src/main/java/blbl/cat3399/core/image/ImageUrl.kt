@@ -66,3 +66,23 @@ object ImageUrl {
         return resized(url, suffix)
     }
 }
+
+internal fun normalizeImageUrl(url: String?): String? {
+    val raw = url?.trim().takeIf { !it.isNullOrBlank() } ?: return null
+    if (raw.startsWith("//")) return "https:$raw"
+    if (!raw.startsWith("http://")) return raw
+
+    val host = raw.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+    val isBiliCdn =
+        host == "hdslb.com" ||
+            host.endsWith(".hdslb.com") ||
+            host == "biliimg.com" ||
+            host.endsWith(".biliimg.com") ||
+            host == "bilibili.com" ||
+            host.endsWith(".bilibili.com") ||
+            host == "bilivideo.com" ||
+            host.endsWith(".bilivideo.com") ||
+            host == "bilivideo.cn" ||
+            host.endsWith(".bilivideo.cn")
+    return if (isBiliCdn) raw.replaceFirst("http://", "https://") else raw
+}

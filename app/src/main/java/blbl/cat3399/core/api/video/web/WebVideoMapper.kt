@@ -35,6 +35,7 @@ import blbl.cat3399.core.api.video.VideoUgcSeasonEpisode
 import blbl.cat3399.core.api.video.VideoUgcSeasonSection
 import blbl.cat3399.core.api.video.VideoOnlineStatus
 import blbl.cat3399.core.api.video.VideoOnlineStatusRequest
+import blbl.cat3399.core.api.video.VideoChapter
 import blbl.cat3399.core.api.video.VideoPlayerInfo
 import blbl.cat3399.core.api.video.VideoPlayerInfoRequest
 import blbl.cat3399.core.api.video.VideoShotInfo
@@ -199,6 +200,7 @@ internal class WebVideoMapper(
             request = request,
             subtitles = subtitles,
             needLoginSubtitle = data.optBoolean("need_login_subtitle", false),
+            chapters = parseChapters(data.optJSONArray("view_points")),
             resume = parseResume(data),
         )
     }
@@ -766,4 +768,16 @@ internal class WebVideoMapper(
     private fun normalizeClipTimeToMs(value: Double): Long {
         return if (value >= 10_000.0) value.toLong() else (value * 1000.0).toLong()
     }
+}
+
+internal fun parseChapters(points: JSONArray?): List<VideoChapter> {
+    if (points == null) return emptyList()
+    return buildList {
+        for (index in 0 until points.length().coerceAtMost(512)) {
+            val point = points.optJSONObject(index) ?: continue
+            val from = point.optLong("from", -1L)
+            val title = point.optString("content", "").ifBlank { point.optString("title", "") }.trim()
+            if (from in 0..604800L && title.isNotBlank()) add(VideoChapter(from * 1000L, title.take(120)))
+        }
+    }.distinctBy { it.startMs }.sortedBy { it.startMs }
 }

@@ -15,17 +15,22 @@ import android.os.Looper
 import android.os.Message
 import android.os.Process
 import blbl.cat3399.core.emote.EmoteBitmapLoader
-import blbl.cat3399.core.emote.ReplyEmotePanelRepository
 import blbl.cat3399.core.log.AppLog
-import blbl.cat3399.core.model.isHighLiked
+import blbl.cat3399.core.prefs.PerformanceProfile
 import blbl.cat3399.feature.player.danmaku.model.DanmakuInlineSegment
 import blbl.cat3399.feature.player.danmaku.model.DanmakuItem
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+// Fall back to direct text drawing for unusually long comments on memory-constrained TVs.
+// A cached ARGB_8888 bitmap is limited to 2 MiB and a conservative texture dimension.
+internal fun canCacheDanmaku(width: Int, height: Int): Boolean =
+    width in 1..4096 && height in 1..4096 && width * height <= 512 * 1024
 
 internal data class CacheStyle(
     val textSizePx: Float,
@@ -49,13 +54,17 @@ internal class CacheManager(
         private const val MSG_CLEAR = 2002
         private const val MSG_RELEASE = 2099
 
-        private const val CACHE_POOL_MAX_BYTES: Long = 50L * 1024L * 1024L
         private const val CACHE_POOL_MAX_COUNT: Int = 72
 
         private const val MAX_RELEASE_PER_DRAIN = 24
     }
 
     private val mainHandler = Handler(mainLooper)
+    private val renderScheduled = AtomicBoolean()
+    private val renderSignal = Runnable {
+        renderScheduled.set(false)
+        runCatching { onRenderSign() }.onFailure { AppLog.w(TAG, "renderSign failed", it) }
+    }
 
     private val thread: HandlerThread =
         HandlerThread("Danmaku-Cache").apply {
@@ -65,7 +74,10 @@ internal class CacheManager(
 
     private val handler: Handler = CacheHandler(thread.looper)
 
-    private val pool = BitmapPool(maxBytes = CACHE_POOL_MAX_BYTES, maxCount = CACHE_POOL_MAX_COUNT)
+    private val pool = BitmapPool(
+        maxBytes = PerformanceProfile.current(BlblApp.instance).danmakuPoolLimit(Runtime.getRuntime().maxMemory()),
+        maxCount = CACHE_POOL_MAX_COUNT,
+    )
 
     private val queueDepth = AtomicInteger(0)
     private val releaseQueue: ConcurrentLinkedQueue<PendingRelease> = ConcurrentLinkedQueue()
@@ -115,9 +127,8 @@ internal class CacheManager(
         item: DanmakuItem,
         textWidthPx: Float,
         style: CacheStyle,
-        releaseAtFrameId: Int,
     ) {
-        val payload = CacheRequest(item = item, textWidthPx = textWidthPx, style = style, releaseAtFrameId = releaseAtFrameId)
+        val payload = CacheRequest(item, textWidthPx, style, item.beginCacheBuild())
         queueDepth.incrementAndGet()
         handler.obtainMessage(MSG_BUILD_CACHE, payload).sendToTarget()
     }
@@ -135,15 +146,17 @@ internal class CacheManager(
             if (head.releaseAtFrameId > currentFrameId) break
             releaseQueue.poll()
             drained++
-            val bmp = head.bitmap
-            if (bmp.isRecycled) continue
-            val pooled = pool.tryPut(bmp)
-            if (!pooled) {
-                runCatching { bmp.recycle() }
-                bitmapRecycled.incrementAndGet()
-            } else {
-                bitmapPutToPool.incrementAndGet()
-            }
+            recycleOrPool(head.bitmap)
+        }
+    }
+
+    private fun recycleOrPool(bmp: Bitmap) {
+        if (bmp.isRecycled) return
+        if (pool.tryPut(bmp)) {
+            bitmapPutToPool.incrementAndGet()
+        } else {
+            runCatching { bmp.recycle() }
+            bitmapRecycled.incrementAndGet()
         }
     }
 
@@ -183,16 +196,27 @@ internal class CacheManager(
 
     private fun buildCache(req: CacheRequest) {
         val item = req.item
-        val style = req.style
-
-        // Skip if already has a matching cache.
-        val existing = item.cacheBitmap
-        if (existing != null && !existing.isRecycled && item.cacheGeneration == style.generation) {
-            item.cacheState = blbl.cat3399.feature.player.danmaku.model.DanmakuCacheState.Rendered
+        if (!item.isBuildingCache(req.version)) return
+        val bitmap = try {
+            renderBitmap(req)
+        } catch (e: RuntimeException) {
+            AppLog.w(TAG, "Cache rendering failed, using direct drawing", e)
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (!item.finishCacheBuild(req.version, req.style.generation, bitmap)) {
+            // Never exposed to a UI frame. Safe to reuse immediately.
+            if (bitmap != null) recycleOrPool(bitmap)
             return
         }
+        if (bitmap != null && renderScheduled.compareAndSet(false, true)) mainHandler.post(renderSignal)
+    }
 
-        if (style.textSizePx <= 0f || !style.textSizePx.isFinite()) return
+    private fun renderBitmap(req: CacheRequest): Bitmap? {
+        val item = req.item
+        val style = req.style
+        if (style.textSizePx <= 0f || !style.textSizePx.isFinite()) return null
 
         val outlinePad = style.outlinePadPx.coerceAtLeast(0f)
         val strokeWidth = style.strokeWidthPx.coerceAtLeast(0f)
@@ -210,15 +234,15 @@ internal class CacheManager(
         val boxHeight = ceil(textHeightPx + outlinePad * 2f).toInt().coerceAtLeast(1)
         val boxWidth = ceil(req.textWidthPx.coerceAtLeast(outlinePad * 2f)).toInt().coerceAtLeast(1)
 
+        if (!canCacheDanmaku(boxWidth, boxHeight)) return null
         val bmp =
             pool.acquire(minWidth = boxWidth, minHeight = boxHeight)
                 ?.also { bitmapReused.incrementAndGet() }
-                ?: runCatching { Bitmap.createBitmap(boxWidth, boxHeight, Bitmap.Config.ARGB_8888) }.getOrNull()
-                    ?.also { bitmapCreated.incrementAndGet() }
-                ?: return
+                ?: Bitmap.createBitmap(boxWidth, boxHeight, Bitmap.Config.ARGB_8888)
+                    .also { bitmapCreated.incrementAndGet() }
 
         // Always clear when reusing.
-        runCatching { bmp.eraseColor(0x00000000) }
+        bmp.eraseColor(0x00000000)
 
         val canvas = Canvas(bmp)
 
@@ -235,13 +259,7 @@ internal class CacheManager(
         val text = danmaku.text
         val drawStrokeEnabled = strokeWidth > 0.01f
         if (text.isNotBlank()) {
-            val segments =
-                item.inlineSegments
-                    ?: run {
-                        val parsed = parseInlineSegments(item, style)
-                        if (parsed != null && shouldCacheInlineSegments(item)) item.inlineSegments = parsed
-                        parsed
-                    }
+            val segments = item.inlineSegments(style.showHighLikeIcon)
             if (segments == null) {
                 if (drawStrokeEnabled) canvas.drawText(text, outlinePad, baseline, stroke)
                 canvas.drawText(text, outlinePad, baseline, fill)
@@ -283,58 +301,7 @@ internal class CacheManager(
             }
         }
 
-        val old = item.cacheBitmap
-        item.cacheBitmap = bmp
-        item.cacheGeneration = style.generation
-        item.cacheState = blbl.cat3399.feature.player.danmaku.model.DanmakuCacheState.Rendered
-        if (old != null && old != bmp) {
-            enqueueRelease(old, releaseAtFrameId = req.releaseAtFrameId)
-        }
-
-        // Signal renderer to refresh. Throttle is intentionally handled by UI frame pacing.
-        mainHandler.post {
-            runCatching { onRenderSign() }.onFailure { AppLog.w(TAG, "renderSign failed", it) }
-        }
-    }
-
-    private fun parseInlineSegments(
-        item: DanmakuItem,
-        style: CacheStyle,
-    ): List<DanmakuInlineSegment>? {
-        val text = item.data.text
-        var i = 0
-        var lastTextStart = 0
-        var hasInline = false
-        val out = ArrayList<DanmakuInlineSegment>(8)
-        if (style.showHighLikeIcon && item.data.isHighLiked) {
-            out.add(DanmakuInlineSegment.HighLikeIcon)
-            hasInline = true
-        }
-        val canParseEmote = ReplyEmotePanelRepository.version() > 0 && text.contains('[')
-        while (i < text.length) {
-            if (!canParseEmote) break
-            val open = text.indexOf('[', startIndex = i)
-            if (open < 0) break
-            val close = text.indexOf(']', startIndex = open + 1)
-            if (close < 0) break
-            val token = text.substring(open, close + 1)
-            val url = ReplyEmotePanelRepository.urlForToken(token)
-            if (url != null && url.startsWith("http")) {
-                hasInline = true
-                if (open > lastTextStart) out.add(DanmakuInlineSegment.Text(start = lastTextStart, end = open))
-                out.add(DanmakuInlineSegment.Emote(url = url))
-                lastTextStart = close + 1
-            }
-            i = close + 1
-        }
-        if (!hasInline) return null
-        if (lastTextStart < text.length) out.add(DanmakuInlineSegment.Text(start = lastTextStart, end = text.length))
-        return out
-    }
-
-    private fun shouldCacheInlineSegments(item: DanmakuItem): Boolean {
-        val text = item.data.text
-        return !text.contains('[') || ReplyEmotePanelRepository.version() > 0
+        return bmp
     }
 
     private fun inlineIconGapPx(iconSizePx: Float): Float = (iconSizePx * 0.14f).coerceAtLeast(density * 2f)
@@ -357,7 +324,7 @@ internal class CacheManager(
         val item: DanmakuItem,
         val textWidthPx: Float,
         val style: CacheStyle,
-        val releaseAtFrameId: Int,
+        val version: Int,
     )
 
     private data class PendingRelease(

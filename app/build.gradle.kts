@@ -1,27 +1,60 @@
+import java.util.Properties
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.protobuf")
 }
 
+abstract class GenerateUpdateAsset : DefaultTask() {
+    @get:Input
+    abstract val digest: Property<String>
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun writeFingerprint() {
+        val file = output.file("app-update.sha256").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(digest.get())
+    }
+}
+
+val releaseUpdateDigest = objects.property(String::class.java)
+
 android {
     namespace = "blbl.cat3399"
     compileSdk = 36
 
+    // Optional self-use signing properties stay in the ignored keystore directory.
+    val signingProperties = Properties().apply {
+        val localSigning = rootProject.file("keystore/bilideck.properties")
+        if (localSigning.isFile) localSigning.inputStream().use { load(it) }
+    }
     fun propOrEnv(name: String): String? {
         val fromProp = project.findProperty(name) as String?
         if (!fromProp.isNullOrBlank()) return fromProp
         val fromEnv = System.getenv(name)
         if (!fromEnv.isNullOrBlank()) return fromEnv
-        return null
+        return signingProperties.getProperty(name)
     }
 
+    // Scoped exclusively to this app's update feed. Never reuse a cinema device or admin key here.
+    val updateKey = propOrEnv("BILIDECK_UPDATE_KEY").orEmpty()
+    require(updateKey.isEmpty() || updateKey.matches(Regex("[0-9a-f]{32}"))) { "Invalid BILIDECK_UPDATE_KEY format" }
+    val updateFingerprint = MessageDigest.getInstance("SHA-256")
+        .digest(updateKey.toByteArray(Charsets.US_ASCII)).joinToString("") { "%02x".format(it) }
+    if (updateKey.isNotEmpty()) releaseUpdateDigest.set(updateFingerprint)
+
     defaultConfig {
-        applicationId = "blbl.cat3399"
+        applicationId = "io.github.sdy17.bilideck"
         minSdk = 21
         targetSdk = 36
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
-        versionName = project.findProperty("versionName") as String? ?: "0.1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1_000_100
+        versionName = project.findProperty("versionName") as String? ?: "1.0.1"
+        buildConfigField("String", "APP_UPDATE_KEY", "\"\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -39,9 +72,19 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
             isMinifyEnabled = false
         }
+        // Keep locally installed evaluation builds separate from an existing account and app data.
+        create("preview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            matchingFallbacks += "debug"
+        }
         release {
+            buildConfigField("String", "APP_UPDATE_KEY", "\"$updateKey\"")
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
@@ -75,9 +118,21 @@ android {
                 "META-INF/*.kotlin_module",
             )
         }
-        jniLibs {
-            // IjkPlayer native libs are shipped as an on-demand plugin (downloaded when needed).
-            excludes += setOf("**/libijkplayer.so")
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        if (releaseUpdateDigest.isPresent) {
+            val assetTask = tasks.register<GenerateUpdateAsset>("writeReleaseUpdateFingerprint") {
+                digest.set(releaseUpdateDigest)
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(assetTask, GenerateUpdateAsset::output)
+        } else {
+            // Keep unsigned R8 and Lint checks available to clean source checkouts.
+            tasks.matching { it.name == "packageRelease" }.configureEach {
+                doFirst { error("BILIDECK_UPDATE_KEY is required for an installable release") }
+            }
         }
     }
 }
@@ -138,6 +193,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
+    // The Android SDK's local JVM stub throws on JSONObject access.
+    testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }
 

@@ -3,9 +3,11 @@ package blbl.cat3399.feature.live
 import android.graphics.Color
 import android.os.SystemClock
 import android.view.View
+import blbl.cat3399.R
 import blbl.cat3399.core.image.ImageLoader
 import blbl.cat3399.core.image.ImageUrl
 import blbl.cat3399.core.model.LiveSuperChat
+import blbl.cat3399.core.prefs.PerformanceProfile
 import blbl.cat3399.databinding.ViewLiveSuperChatOverlayBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,11 +20,13 @@ internal class LiveSuperChatOverlayController(
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1_000L },
 ) {
     private val queue = LiveSuperChatQueue(nowEpochSeconds)
+    private val reduceMotion = PerformanceProfile.current(binding.root.context) == PerformanceProfile.SMOOTH
     private var displayJob: Job? = null
     private var enabled = true
     private var released = false
     private var transitioning = false
     private var transitionToken = 0L
+    private var displayedSeconds = 0L
 
     fun setEnabled(value: Boolean) {
         if (released || enabled == value) return
@@ -78,7 +82,7 @@ internal class LiveSuperChatOverlayController(
             .animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(ENTER_DURATION_MS)
+            .setDuration(if (reduceMotion) 0L else ENTER_DURATION_MS)
             .start()
 
         displayJob?.cancel()
@@ -107,7 +111,7 @@ internal class LiveSuperChatOverlayController(
             .animate()
             .alpha(0f)
             .translationY(root.resources.displayMetrics.density * EXIT_OFFSET_DP)
-            .setDuration(EXIT_DURATION_MS)
+            .setDuration(if (reduceMotion) 0L else EXIT_DURATION_MS)
             .withEndAction {
                 if (token != transitionToken || released) return@withEndAction
                 transitioning = false
@@ -125,11 +129,13 @@ internal class LiveSuperChatOverlayController(
         binding.tvLiveSuperChatMessage.setBackgroundColor(bodyColor)
         binding.root.strokeColor = bodyColor
 
-        binding.tvLiveSuperChatUser.text = item.userName.ifBlank { "匿名" }
+        val context = binding.root.context
+        val user = item.userName.ifBlank { context.getString(R.string.live_chat_anonymous) }
+        binding.tvLiveSuperChatUser.text = user
         binding.tvLiveSuperChatUser.setTextColor(
             parseColor(item.userNameColor, DEFAULT_USER_COLOR),
         )
-        binding.tvLiveSuperChatPrice.text = "￥${item.price}"
+        binding.tvLiveSuperChatPrice.text = context.getString(R.string.live_chat_price, item.price)
         binding.tvLiveSuperChatPrice.setTextColor(
             parseColor(item.backgroundPriceColor, DEFAULT_PRICE_COLOR),
         )
@@ -138,7 +144,7 @@ internal class LiveSuperChatOverlayController(
             parseColor(item.messageFontColor, Color.WHITE),
         )
         binding.root.contentDescription =
-            "醒目留言，${binding.tvLiveSuperChatUser.text}，${binding.tvLiveSuperChatPrice.text}，${item.message}"
+            context.getString(R.string.live_chat_description, user, item.price, item.message)
 
         ImageLoader.loadInto(
             binding.ivLiveSuperChatAvatar,
@@ -161,7 +167,9 @@ internal class LiveSuperChatOverlayController(
 
     private fun updateCountdown(remainingMs: Long) {
         val seconds = ((remainingMs + 999L) / 1_000L).coerceAtLeast(1L)
-        binding.tvLiveSuperChatCountdown.text = "${seconds}s"
+        if (seconds == displayedSeconds) return
+        displayedSeconds = seconds
+        binding.tvLiveSuperChatCountdown.text = binding.root.context.getString(R.string.live_chat_seconds, seconds)
     }
 
     private fun hideImmediately() {

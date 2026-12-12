@@ -5,9 +5,22 @@ import blbl.cat3399.core.paging.PagedGridStateMachine
 class SearchState {
     var defaultHint: String? = null
     var query: String = ""
+
+    // The text being edited can differ from the search backing the current pages and playlist.
+    var committedQuery: String = ""
+        private set
+
+    internal fun submit(input: String): SearchInput {
+        val text = input.trim()
+        SharedMedia.parse(text)?.let { return SearchInput.Media(it) }
+        if (SearchInput.looksLikeLink(text)) return SearchInput.UnsupportedLink
+        committedQuery = text
+        return SearchInput.Keyword(text)
+    }
+
     var history: List<String> = emptyList()
-    var suggestKeywords: List<String> = emptyList()
-    var hotKeywords: List<String> = emptyList()
+    internal val suggestions = SearchWords()
+    internal val hot = SearchWords(hot = true)
     var resultsVisible: Boolean = false
 
     var ignoreQueryTextChanges: Boolean = false
@@ -19,7 +32,8 @@ class SearchState {
 
     var currentTabIndex: Int = SearchTab.Video.index
 
-    var currentVideoOrder: VideoOrder = VideoOrder.TotalRank
+    var videoPreset = VideoSearchPreset()
+    var videoFilters = videoPreset.snapshot()
     var currentLiveOrder: LiveOrder = LiveOrder.Online
     var currentUserOrder: UserOrder = UserOrder.Default
 
@@ -28,9 +42,26 @@ class SearchState {
     var pendingFocusFirstResultCardAfterRefresh: Boolean = false
     var pendingRestoreMediaPos: Int? = null
 
-    var refreshUiToken: Int = 0
+    private val resultPages = Array(SearchTab.entries.size) { SearchResultPage() }
 
-    private val tabHasMemory: BooleanArray = BooleanArray(SearchTab.entries.size)
+    internal fun resultPage(index: Int) = resultPages[index]
+
+    internal fun resultKey(index: Int, profile: String, privateViewing: Boolean): SearchResultKey {
+        val tab = tabForIndex(index)
+        return SearchResultKey(
+            profile, privateViewing, committedQuery, tab,
+            video = videoPreset.takeIf { tab == SearchTab.Video },
+            live = currentLiveOrder.takeIf { tab == SearchTab.Live },
+            user = currentUserOrder.takeIf { tab == SearchTab.User },
+        )
+    }
+
+    fun setRefreshing(index: Int, refreshing: Boolean) {
+        resultPages[index].refreshing = refreshing
+    }
+
+    fun isRefreshing(index: Int) = resultPages[index].refreshing
+
     private val lastFocusedResultPositions: IntArray = IntArray(SearchTab.entries.size) { -1 }
 
     val loadedBvids: HashSet<String> = HashSet()
@@ -39,34 +70,28 @@ class SearchState {
     val loadedRoomIds: HashSet<Long> = HashSet()
     val loadedMids: HashSet<Long> = HashSet()
 
-    val videoPaging: PagedGridStateMachine<Int> = PagedGridStateMachine(initialKey = 1)
-    val bangumiPaging: PagedGridStateMachine<Int> = PagedGridStateMachine(initialKey = 1)
-    val mediaPaging: PagedGridStateMachine<Int> = PagedGridStateMachine(initialKey = 1)
-    val livePaging: PagedGridStateMachine<Int> = PagedGridStateMachine(initialKey = 1)
-    val userPaging: PagedGridStateMachine<Int> = PagedGridStateMachine(initialKey = 1)
+    val videoPaging get() = pagingForTab(SearchTab.Video.index)
+    val bangumiPaging get() = pagingForTab(SearchTab.Bangumi.index)
+    val mediaPaging get() = pagingForTab(SearchTab.Media.index)
+    val livePaging get() = pagingForTab(SearchTab.Live.index)
+    val userPaging get() = pagingForTab(SearchTab.User.index)
 
     fun tabForIndex(index: Int): SearchTab = SearchTab.forIndex(index)
 
-    fun pagingForTab(index: Int): PagedGridStateMachine<Int> =
-        when (tabForIndex(index)) {
-            SearchTab.Video -> videoPaging
-            SearchTab.Bangumi -> bangumiPaging
-            SearchTab.Media -> mediaPaging
-            SearchTab.Live -> livePaging
-            SearchTab.User -> userPaging
+    fun pagingForTab(index: Int): PagedGridStateMachine<Int> = resultPages[tabForIndex(index).index].paging
+
+    fun hasMemoryForTab(index: Int): Boolean = resultPages.getOrNull(index)?.hasMemory == true
+
+    internal fun discardResultPages(clearKeyword: Boolean) {
+        if (clearKeyword) committedQuery = ""
+        pendingRestoreMediaPos = null
+        pendingFocusFirstResultCardAfterRefresh = false
+        clearAllFocusedResultPositions()
+        clearPendingResultFocusRequests()
+        for (i in resultPages.indices) {
+            resultPages[i].reset()
+            clearLoadedForTab(i)
         }
-
-    fun hasMemoryForTab(index: Int): Boolean {
-        return index in tabHasMemory.indices && tabHasMemory[index]
-    }
-
-    fun markMemoryForTab(index: Int) {
-        if (index !in tabHasMemory.indices) return
-        tabHasMemory[index] = true
-    }
-
-    fun clearAllTabMemories() {
-        tabHasMemory.fill(false)
     }
 
     fun focusedResultPositionForTab(index: Int): Int? {

@@ -16,7 +16,6 @@
 
     <!-- Base palette: Classic illustration preset. -->
     <color name="blbl_bg_classic">#5A1C43</color>
-    <color name="blbl_content_bg_classic">#00000000</color>
     <color name="blbl_surface_classic">#22FFFFFF</color>
     <color name="blbl_dialog_surface_classic">#5A2D49</color>
     <color name="blbl_text_classic">#FFF5FA</color>
@@ -50,7 +49,6 @@
     <color name="player_button_tint">#FFFFFF</color>
     <color name="blbl_purple">#8A2BE2</color>
     <color name="blbl_blue">#00A1D6</color>
-    <color name="player_comment_thread_root_bg">#2600A1D6</color>
     <color name="blbl_red">#FF4D4F</color>
     <!-- Theme accent base (TV Pink preset). Keep it separate from business-label pink. -->
     <color name="blbl_accent_tv_pink">#FB7299</color>

@@ -18,11 +18,11 @@
 
     <FrameLayout
         android:id="@+id/comment_image_viewer"
+        style="@style/BlblCustomFocus"
         android:layout_width="match_parent"
         android:layout_height="640dp"
         android:background="@color/player_overlay_bg"
         android:clickable="true"
-        android:defaultFocusHighlightEnabled="false"
         android:elevation="20dp"
         android:focusable="true"
         android:visibility="gone">

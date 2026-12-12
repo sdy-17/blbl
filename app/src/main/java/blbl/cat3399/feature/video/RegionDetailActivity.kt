@@ -221,11 +221,11 @@ class RegionDetailActivity : BaseActivity() {
                 while (loadedPage == null) {
                     val res = BiliApi.regionRankPage(rid = rid, pn = targetPage, ps = 24)
                     if (token != requestToken) return@launch
-                    val hasMore = res.hasMore
+                    val hasMore = res.hasMore && res.items.isNotEmpty()
                     val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(res.items, loadedStableKeys)
                     targetPage++
-                    if (visibleItems.isNotEmpty() || !hasMore || res.items.isEmpty()) {
-                        loadedPage = visibleItems to hasMore
+                    if (visibleItems.isNotEmpty() || !hasMore || targetPage - page >= 3) {
+                        loadedPage = visibleItems to (hasMore && visibleItems.isNotEmpty())
                     }
                 }
                 val (visibleItems, hasMore) = checkNotNull(loadedPage)
@@ -233,20 +233,25 @@ class RegionDetailActivity : BaseActivity() {
                 visibleItems.forEach { loadedStableKeys.add(it.stableKey()) }
                 if (isRefresh) adapter.submit(visibleItems) else adapter.append(visibleItems)
                 maybeFocusFirstItem()
+                binding.recycler.post {
+                    if (token == requestToken) dpadGridController?.consumePendingFocusAfterLoadMore()
+                }
                 endReached = !hasMore
                 page = targetPage
                 AppLog.i(
                     "RegionDetail",
                     "load ok rid=$rid add=${visibleItems.size} total=${adapter.itemCount} cost=${SystemClock.uptimeMillis() - startAt}ms",
                 )
+                if (visibleItems.isNotEmpty()) viewportFillMonitor?.scheduleCheck()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (token != requestToken) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
                 AppLog.e("RegionDetail", "load failed rid=$rid page=$page", t)
                 AppToast.show(this@RegionDetailActivity, getString(R.string.error_load_retry))
             } finally {
                 if (token == requestToken) binding.swipeRefresh.isRefreshing = false
-                isLoadingMore = false
-                viewportFillMonitor?.scheduleCheck()
+                if (token == requestToken) isLoadingMore = false
             }
         }
     }

@@ -3,7 +3,6 @@ package blbl.cat3399.feature.player
 import android.view.KeyEvent
 import android.view.View
 import androidx.lifecycle.lifecycleScope
-import blbl.cat3399.databinding.ActivityPlayerBinding
 import blbl.cat3399.databinding.IncludeVideoCommentImageViewerContentBinding
 import blbl.cat3399.databinding.IncludeVideoCommentsPanelContentBinding
 import blbl.cat3399.feature.video.comment.VideoCommentImageViewerController
@@ -23,12 +22,6 @@ internal fun PlayerActivity.isSidePanelVisible(): Boolean = isSettingsPanelVisib
 internal fun PlayerActivity.isOverlayPanelVisible(): Boolean =
     isSidePanelVisible() || isBottomCardPanelVisible() || isSponsorSubmitPanelVisible()
 
-internal fun ActivityPlayerBinding.videoCommentsPanelContent(): IncludeVideoCommentsPanelContentBinding =
-    IncludeVideoCommentsPanelContentBinding.bind(root)
-
-internal fun ActivityPlayerBinding.videoCommentImageViewerContent(): IncludeVideoCommentImageViewerContentBinding =
-    IncludeVideoCommentImageViewerContentBinding.bind(commentImageViewer)
-
 internal fun PlayerActivity.onOverlayPanelShown(openedFromMenuKey: Boolean) {
     when {
         openedFromMenuKey -> menuRevealedPanelSessionActive = true
@@ -42,28 +35,37 @@ internal fun PlayerActivity.onLastOverlayPanelDismissed() {
     setControlsVisible(false)
 }
 
-internal fun PlayerActivity.initSidePanels() {
-    val imageViews = binding.videoCommentImageViewerContent()
-    val commentViews = binding.videoCommentsPanelContent()
-    videoCommentImageViewerController =
-        VideoCommentImageViewerController(
-            views =
-                VideoCommentImageViewerViews(
-                    container = binding.commentImageViewer,
-                    image = imageViews.ivCommentImage,
-                    previous = imageViews.ivCommentImagePrev,
-                    next = imageViews.ivCommentImageNext,
-                ),
-            currentFocusProvider = { currentFocus },
-            fallbackFocusProvider = {
-                when {
-                    videoCommentsController?.isThreadVisible() == true -> commentViews.recyclerCommentThread
-                    isCommentsPanelVisible() -> commentViews.recyclerComments
-                    else -> binding.btnComments
-                }
-            },
-        )
+private fun PlayerActivity.createCommentViewer(
+    commentViews: IncludeVideoCommentsPanelContentBinding,
+): VideoCommentImageViewerController {
+    val imageViews = IncludeVideoCommentImageViewerContentBinding.inflate(
+        PlayerOsdSizing.cloneInflater(this, layoutInflater), binding.commentImageViewer,
+    )
+    return VideoCommentImageViewerController(
+        views =
+            VideoCommentImageViewerViews(
+                container = binding.commentImageViewer,
+                image = imageViews.ivCommentImage,
+                previous = imageViews.ivCommentImagePrev,
+                next = imageViews.ivCommentImageNext,
+            ),
+        currentFocusProvider = { currentFocus },
+        fallbackFocusProvider = {
+            when {
+                videoCommentsController?.isThreadVisible() == true -> commentViews.recyclerCommentThread
+                isCommentsPanelVisible() -> commentViews.recyclerComments
+                else -> binding.btnComments
+            }
+        },
+    ).also { videoCommentImageViewerController = it }
+}
 
+private fun PlayerActivity.ensureCommentPanel() {
+    if (videoCommentsController != null) return
+    val commentViews = IncludeVideoCommentsPanelContentBinding.inflate(
+        PlayerOsdSizing.cloneInflater(this, layoutInflater), binding.commentsHost,
+    )
+    PlayerUiMode.onCommentsInflated(this, binding, commentViews)
     videoCommentsController =
         VideoCommentsPanelController(
             context = this,
@@ -79,7 +81,8 @@ internal fun PlayerActivity.initSidePanels() {
                 ),
             oidProvider = { currentAid?.takeIf { it > 0L } },
             upMidProvider = { currentUpMid },
-            imageViewer = videoCommentImageViewerController,
+            imageViewer = null,
+            createImageViewer = { createCommentViewer(commentViews) },
             isActive = { !isFinishing && !isDestroyed && isCommentsPanelVisible() },
         )
 }
@@ -120,6 +123,7 @@ internal fun PlayerActivity.toggleCommentsPanel() {
 }
 
 internal fun PlayerActivity.showCommentsPanel(openedFromMenuKey: Boolean = false) {
+    ensureCommentPanel()
     onOverlayPanelShown(openedFromMenuKey = openedFromMenuKey)
     hideBottomCardPanel(finalizeOverlaySession = false)
     binding.settingsPanel.visibility = View.GONE

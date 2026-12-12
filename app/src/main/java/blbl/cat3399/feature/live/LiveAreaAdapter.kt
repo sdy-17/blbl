@@ -1,5 +1,6 @@
 package blbl.cat3399.feature.live
 
+import blbl.cat3399.core.ui.replaceRows
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -25,9 +26,7 @@ class LiveAreaAdapter(
     }
 
     fun submit(list: List<LiveAreaParent.Child>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { it.id }
     }
 
     override fun getItemId(position: Int): Long = items[position].id.toLong()
@@ -42,11 +41,18 @@ class LiveAreaAdapter(
         return Vh(binding)
     }
 
+    override fun onViewRecycled(holder: Vh) {
+        holder.releaseImage()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: Vh, position: Int) = holder.bind(items[position], onClick)
 
     override fun getItemCount(): Int = items.size
 
     class Vh(private val binding: ItemLiveAreaBinding) : RecyclerView.ViewHolder(binding.root) {
+        fun releaseImage() = ImageLoader.loadInto(binding.ivCover, null)
+
         fun bind(item: LiveAreaParent.Child, onClick: (position: Int, area: LiveAreaParent.Child) -> Unit) {
             binding.tvTitle.text = item.name
             binding.tvBadge.visibility = if (item.hot) View.VISIBLE else View.GONE

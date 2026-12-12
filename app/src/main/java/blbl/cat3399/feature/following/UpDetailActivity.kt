@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.ViewGroup
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -30,7 +31,10 @@ import blbl.cat3399.core.ui.Immersive
 import blbl.cat3399.core.ui.ThemeColor
 import blbl.cat3399.core.ui.cloneInUserScale
 import blbl.cat3399.core.ui.enableDpadTabFocus
+import blbl.cat3399.core.ui.popup.AppPopup
+import blbl.cat3399.core.ui.popup.PopupHost
 import blbl.cat3399.core.ui.postIfAlive
+import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.core.util.Format
 import blbl.cat3399.databinding.ActivityUpDetailBinding
 import blbl.cat3399.feature.login.QrLoginActivity
@@ -51,6 +55,7 @@ import com.google.android.material.R as MaterialR
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.tabs.TabLayout
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class UpDetailActivity : BaseActivity() {
@@ -71,27 +76,32 @@ class UpDetailActivity : BaseActivity() {
     private var isFollowed: Boolean = false
     private var followActionInFlight: Boolean = false
     private var loadedInitialInfo: Boolean = false
-    private var headerRequestToken: Int = 0
+    private var headerJob: Job? = null
+    private lateinit var pageProfile: String
     private var appBarVerticalOffset: Int = 0
     private var pendingFocusHeaderAfterExpand: Boolean = false
     private var tabSwitchRequestToken: Int = 0
 
     private val loadedArchiveStableKeys = HashSet<String>()
-    private var archiveIsLoadingMore: Boolean = false
-    private var archiveEndReached: Boolean = false
-    private var archiveNextPage: Int = 1
-    private var archiveRequestToken: Int = 0
+    private var archivePage = UpPageState()
+    private var archiveJob: Job? = null
+    private val archives = LoadedListSearch.videos()
+    private lateinit var archiveSearch: LocalListSearchBar
+    private val clearSearchOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            archiveSearch.clear()
+        }
+    }
 
     private val seasonsSeriesSections = ArrayList<UpDetailSection>()
     private val loadedSectionStableIds = HashSet<String>()
-    private var seasonsSeriesIsLoadingMore: Boolean = false
-    private var seasonsSeriesEndReached: Boolean = false
-    private var seasonsSeriesNextPage: Int = 1
-    private var seasonsSeriesRequestToken: Int = 0
+    private var sectionsPage = UpPageState()
+    private var sectionsJob: Job? = null
 
     private data class SectionPagingState(
         var nextPage: Int = 1,
         var isLoading: Boolean = false,
+        var failed: Boolean = false,
         var endReached: Boolean = false,
         var totalCount: Int? = null,
         val loadedBvids: HashSet<String> = HashSet(),
@@ -121,13 +131,16 @@ class UpDetailActivity : BaseActivity() {
             return
         }
 
+        pageProfile = BiliClient.profileKey()
         archiveLayoutManager = GridLayoutManager(this, spanCountForWidth())
         sectionsLayoutManager = LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false)
 
         setupHeaderButtons()
         prefillHeaderFromIntent()
+        updateFollowUi()
         setupAppBar()
         setupAdapters()
+        setupPageControls()
         setupTabs()
 
         binding.recycler.setHasFixedSize(true)
@@ -140,6 +153,7 @@ class UpDetailActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        if (::archiveSearch.isInitialized) archiveSearch.release()
         uninstallFocusListener()
         archiveGridController?.release()
         archiveGridController = null
@@ -151,23 +165,49 @@ class UpDetailActivity : BaseActivity() {
         super.onResume()
         Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
 
+        if (!::archiveAdapter.isInitialized) return
+        val profile = BiliClient.profileKey()
+        if (pageProfile != profile) resetForProfile(profile)
         archiveAdapter.invalidateSizing()
         sectionAdapter.invalidateSizing()
 
-        if (currentTab == UpTab.ARCHIVE) {
-            archiveLayoutManager.spanCount = spanCountForWidth()
-            if (!binding.swipeRefresh.isRefreshing && archiveAdapter.itemCount == 0) {
-                resetAndLoadArchive()
-            }
-        } else {
-            if (!binding.swipeRefresh.isRefreshing && sectionAdapter.itemCount == 0) {
-                ensureSeasonsSeriesLoadedIfNeeded()
-            }
-        }
+        if (currentTab == UpTab.ARCHIVE) archiveLayoutManager.spanCount = spanCountForWidth()
+        ensureTabLoadedIfNeeded()
+    }
+
+    private fun resetForProfile(profile: String) {
+        pageProfile = profile
+        headerJob?.cancel()
+        archiveJob?.cancel()
+        sectionsJob?.cancel()
+        tabSwitchRequestToken++
+        clearPendingPageFocus()
+        archiveGridController?.clearPendingFocusAfterLoadMore()
+        archiveSearch.release()
+        // Replacing both cursors also invalidates callbacks that outlive cancellation.
+        archivePage = UpPageState()
+        sectionsPage = UpPageState()
+        archives.reset(clearQuery = true)
+        loadedArchiveStableKeys.clear()
+        loadedSectionStableIds.clear()
+        seasonsSeriesSections.clear()
+        sectionPagingStates.clear()
+        sectionPendingAdvanceIndex.clear()
+        archiveAdapter.submit(emptyList())
+        sectionAdapter.replaceAll(emptyList())
+        isFollowed = false
+        followActionInFlight = false
+        loadedInitialInfo = false
+        binding.tvLikesCount.setText(R.string.stat_placeholder)
+        binding.tvPlayCount.setText(R.string.stat_placeholder)
+        updateFollowUi()
+        if (!isArchiveVisible() && !isSectionsVisible()) applyRecyclerForCurrentTab()
+        refreshCurrentTab(initial = true)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!::archiveAdapter.isInitialized) return
         if (hasFocus) Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
         // Avoid showing focus highlight when user entered via touch; rely on first DPAD nav key to
         // establish focus in that case (see dispatchKeyEvent()).
@@ -179,13 +219,15 @@ class UpDetailActivity : BaseActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!::archiveAdapter.isInitialized || PopupHost.from(this).hasModalView()) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && RemoteKeys.isRefreshKey(event.keyCode)) {
-            if (binding.swipeRefresh.isRefreshing) return true
+            if (activePage().refreshing) return true
             refreshCurrentTab()
             return true
         }
 
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            if (binding.archiveSearch.root.hasFocus() || binding.sectionStatus.hasFocus()) return focusSelectedTab()
             val focused = currentFocus
             if (focused != null && FocusTreeUtils.isDescendantOf(focused, binding.recycler)) {
                 val next = focused.focusSearch(android.view.View.FOCUS_UP)
@@ -302,10 +344,13 @@ class UpDetailActivity : BaseActivity() {
                 },
                 onOpenUp = { card -> openUpDetailForCard(card) },
                 onCardRemoved = { stableKey ->
+                    archives.remove { it.stableKey() == stableKey }
+                    renderPageControls()
                     binding.recycler.removeVideoCardAndRestoreFocus(
                         adapter = archiveAdapter,
                         stableKey = stableKey,
-                        isAlive = { !isFinishing && !isDestroyed && currentTab == UpTab.ARCHIVE },
+                        isAlive = { isArchiveVisible() },
+                        onEmpty = { archiveSearch.focusSearch() },
                     )
                 },
             )
@@ -334,7 +379,81 @@ class UpDetailActivity : BaseActivity() {
                     onSectionLoadMoreRequested(section, requestedNextIndex)
                 },
                 onRequestMoveToTabs = { focusTabsFromContentEdge() },
+                actionLabel = { section ->
+                    val state = sectionPagingStates[section.stableId]
+                    when {
+                        state?.isLoading == true -> R.string.local_search_busy
+                        state?.failed == true -> R.string.up_retry_section
+                        state?.endReached == true -> null
+                        else -> R.string.up_more_section
+                    }
+                },
             )
+    }
+
+    private fun isArchiveVisible() =
+        !isFinishing && !isDestroyed && currentTab == UpTab.ARCHIVE && binding.recycler.adapter === archiveAdapter
+
+    private fun isSectionsVisible() =
+        !isFinishing && !isDestroyed && currentTab == UpTab.COLLECTION_SERIES && binding.recycler.adapter === sectionAdapter
+
+    private fun activePage() = if (currentTab == UpTab.ARCHIVE) archivePage else sectionsPage
+
+    private fun setupPageControls() {
+        archiveSearch = LocalListSearchBar(
+            binding.archiveSearch, binding.recycler, archives,
+            isAlive = ::isArchiveVisible,
+            onFilter = {
+                clearPendingPageFocus()
+                archiveGridController?.clearPendingFocusAfterLoadMore()
+                archiveAdapter.submit(archives.visible)
+                clearSearchOnBack.isEnabled = archives.active
+            },
+            loadPage = { loadMoreArchive() },
+            videos = true,
+            titleRes = R.string.up_find_archive,
+            showMore = true,
+        )
+        onBackPressedDispatcher.addCallback(this, clearSearchOnBack)
+        binding.sectionStatus.setOnClickListener {
+            if (isSectionsVisible() && !sectionsPage.loading) loadMoreSeasonsSeries()
+        }
+        binding.sectionStatus.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener false
+            if (event.repeatCount == 0) requestFocusFirstContentFromTab()
+            true
+        }
+    }
+
+    private fun renderPageControls() {
+        val archive = currentTab == UpTab.ARCHIVE
+        binding.archiveSearch.root.isVisible = archive
+        clearSearchOnBack.isEnabled = archive && archives.active
+        binding.swipeRefresh.isRefreshing = activePage().refreshing
+        val status = binding.sectionStatus
+        val wasFocused = status.hasFocus()
+        status.isVisible = !archive && (!sectionsPage.end || sectionsPage.failed || sectionsPage.loading || seasonsSeriesSections.isEmpty())
+        if (archive) {
+            archiveSearch.render(archivePage.loading, archivePage.end, archivePage.failed)
+        } else {
+            status.setText(when {
+                sectionsPage.loading -> R.string.local_search_busy
+                sectionsPage.failed -> R.string.up_retry_collections
+                sectionsPage.end -> R.string.up_empty_collections
+                else -> R.string.up_more_collections
+            })
+            status.isFocusable = sectionsPage.failed || !sectionsPage.end || sectionsPage.loading
+            status.isClickable = status.isFocusable && !sectionsPage.loading
+            if (wasFocused && !status.isFocusable && !binding.root.isInTouchMode) {
+                if (seasonsSeriesSections.isEmpty()) focusSelectedTab() else focusFirstSectionVideo()
+            }
+        }
+    }
+
+    private fun clearPendingPageFocus() {
+        pendingFocusFirstArchiveItemAfterLoad = false
+        pendingFocusFirstSectionItemAfterLoad = false
+        forceFocusFirstContentAfterRefresh = false
     }
 
     private fun setupTabs() {
@@ -376,7 +495,11 @@ class UpDetailActivity : BaseActivity() {
 
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                             collapseHeaderForContent()
-                            requestFocusFirstContentFromTab()
+                            when {
+                                isArchiveVisible() -> archiveSearch.focusSearch()
+                                binding.sectionStatus.isVisible && binding.sectionStatus.isFocusable -> binding.sectionStatus.requestFocus()
+                                else -> requestFocusFirstContentFromTab()
+                            }
                             true
                         }
 
@@ -404,6 +527,9 @@ class UpDetailActivity : BaseActivity() {
 
     private fun switchTab(next: UpTab) {
         if (currentTab == next) return
+        clearPendingPageFocus()
+        sectionPendingAdvanceIndex.clear()
+        archiveGridController?.clearPendingFocusAfterLoadMore()
         currentTab = next
         // Tab switching can be triggered by focus changes while RecyclerView is recycling children
         // (e.g. during generic motion scroll). Switching adapter/layout manager synchronously at that
@@ -417,6 +543,8 @@ class UpDetailActivity : BaseActivity() {
     }
 
     private fun applyRecyclerForCurrentTab() {
+        binding.recycler.stopScroll()
+        releaseArchiveGridController()
         binding.recycler.clearOnScrollListeners()
         when (currentTab) {
             UpTab.ARCHIVE -> {
@@ -429,7 +557,7 @@ class UpDetailActivity : BaseActivity() {
                         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                             if (dy > 0) collapseHeaderForContent()
                             if (dy <= 0) return
-                            if (archiveIsLoadingMore || archiveEndReached) return
+                            if (archives.active || archivePage.loading || archivePage.end || archivePage.failed) return
                             val lm = recyclerView.layoutManager as? GridLayoutManager ?: return
                             val lastVisible = lm.findLastVisibleItemPosition()
                             val total = archiveAdapter.itemCount
@@ -447,9 +575,9 @@ class UpDetailActivity : BaseActivity() {
                 binding.recycler.layoutManager = sectionsLayoutManager
                 sectionAdapter.replaceAll(seasonsSeriesSections)
                 installSeasonsSeriesScrollListener()
-                releaseArchiveGridController()
             }
         }
+        renderPageControls()
     }
 
     private fun installSeasonsSeriesScrollListener() {
@@ -458,7 +586,7 @@ class UpDetailActivity : BaseActivity() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (dy > 0) collapseHeaderForContent()
                     if (dy <= 0) return
-                    if (seasonsSeriesIsLoadingMore || seasonsSeriesEndReached) return
+                    if (sectionsPage.loading || sectionsPage.end || sectionsPage.failed) return
                     val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
                     val lastVisible = lm.findLastVisibleItemPosition()
                     val total = recyclerView.adapter?.itemCount ?: 0
@@ -470,46 +598,24 @@ class UpDetailActivity : BaseActivity() {
     }
 
     private fun ensureTabLoadedIfNeeded() {
-        when (currentTab) {
-            UpTab.ARCHIVE -> {
-                if (!binding.swipeRefresh.isRefreshing && archiveAdapter.itemCount == 0) {
-                    resetAndLoadArchive()
-                }
-            }
-
-            UpTab.COLLECTION_SERIES -> ensureSeasonsSeriesLoadedIfNeeded()
-        }
-    }
-
-    private fun ensureSeasonsSeriesLoadedIfNeeded() {
-        if (seasonsSeriesIsLoadingMore) return
-        if (seasonsSeriesSections.isNotEmpty()) return
-        resetAndLoadSeasonsSeries()
+        if (!activePage().initial) return
+        if (currentTab == UpTab.ARCHIVE) loadMoreArchive() else loadMoreSeasonsSeries()
     }
 
     private fun refreshCurrentTab(initial: Boolean = false) {
-        if (!initial) {
-            forceFocusFirstContentAfterRefresh = true
-            binding.swipeRefresh.isRefreshing = true
-        }
-        // Avoid framework fallback focus during adapter resets.
-        if (forceFocusFirstContentAfterRefresh) {
-            when (currentTab) {
-                UpTab.ARCHIVE -> archiveGridController?.parkFocusForDataSetReset()
-                UpTab.COLLECTION_SERIES -> parkFocusInRecyclerForDataSetReset()
-            }
-        }
+        if (activePage().refreshing) return
+        forceFocusFirstContentAfterRefresh = !initial && !binding.root.isInTouchMode && binding.recycler.hasFocus()
         loadHeader()
         when (currentTab) {
-            UpTab.ARCHIVE -> resetAndLoadArchive()
-            UpTab.COLLECTION_SERIES -> resetAndLoadSeasonsSeries()
+            UpTab.ARCHIVE -> loadMoreArchive(isRefresh = true)
+            UpTab.COLLECTION_SERIES -> loadMoreSeasonsSeries(isRefresh = true)
         }
     }
 
     private fun ensureInitialFocus() {
         if (currentFocus != null) return
         if (focusSelectedTab()) return
-        if (requestFocusFirstContentIfPossible()) return
+        if (isArchiveVisible() && archiveSearch.focusSearch()) return
         if (appBarVerticalOffset == 0 && binding.btnFollow.isVisible) {
             binding.btnFollow.requestFocus()
             return
@@ -543,6 +649,8 @@ class UpDetailActivity : BaseActivity() {
     }
 
     private fun focusTabsFromContentEdge(): Boolean {
+        if (isArchiveVisible()) return archiveSearch.onTopEdge()
+        if (binding.sectionStatus.isVisible && binding.sectionStatus.isFocusable) return binding.sectionStatus.requestFocus()
         return requestFocusSelectedTabView()
     }
 
@@ -553,8 +661,10 @@ class UpDetailActivity : BaseActivity() {
                     focusGridAt(0)
                     return true
                 }
-                pendingFocusFirstArchiveItemAfterLoad = true
-                if (!binding.swipeRefresh.isRefreshing) resetAndLoadArchive()
+                if (archivePage.loading || archivePage.initial) {
+                    pendingFocusFirstArchiveItemAfterLoad = true
+                    ensureTabLoadedIfNeeded()
+                } else archiveSearch.focusSearch()
                 return true
             }
 
@@ -563,35 +673,20 @@ class UpDetailActivity : BaseActivity() {
                     focusFirstSectionVideo()
                     return true
                 }
-                pendingFocusFirstSectionItemAfterLoad = true
-                ensureSeasonsSeriesLoadedIfNeeded()
+                if (sectionsPage.loading || sectionsPage.initial) {
+                    pendingFocusFirstSectionItemAfterLoad = true
+                    ensureTabLoadedIfNeeded()
+                } else if (binding.sectionStatus.isFocusable) binding.sectionStatus.requestFocus()
                 return true
             }
         }
     }
 
-    private fun requestFocusFirstContentIfPossible(): Boolean {
-        return when (currentTab) {
-            UpTab.ARCHIVE -> {
-                if (archiveAdapter.itemCount <= 0) return false
-                focusGridAt(0)
-                true
-            }
-
-            UpTab.COLLECTION_SERIES -> {
-                if (seasonsSeriesSections.isEmpty()) return false
-                focusFirstSectionVideo()
-                true
-            }
-        }
-    }
-
     private fun loadHeader() {
-        val token = ++headerRequestToken
-        binding.tvFansCount.text = "-"
-        binding.tvLikesCount.text = "-"
-        binding.tvPlayCount.text = "-"
-        lifecycleScope.launch {
+        headerJob?.cancel()
+        val profile = pageProfile
+        if (profile != BiliClient.profileKey()) return
+        headerJob = lifecycleScope.launch {
             val info =
                 try {
                     BiliApi.spaceAccInfo(mid)
@@ -600,7 +695,7 @@ class UpDetailActivity : BaseActivity() {
                     AppLog.w("UpDetail", "loadHeader failed mid=$mid", t)
                     null
                 }
-            if (token != headerRequestToken) return@launch
+            if (profile != BiliClient.profileKey()) return@launch
 
             if (info != null) {
                 loadedInitialInfo = true
@@ -608,7 +703,7 @@ class UpDetailActivity : BaseActivity() {
                 binding.tvSign.text = info.sign.orEmpty()
                 binding.tvSign.isVisible = !info.sign.isNullOrBlank()
                 blbl.cat3399.core.image.ImageLoader.loadInto(binding.ivAvatar, blbl.cat3399.core.image.ImageUrl.avatar(info.faceUrl))
-                isFollowed = info.isFollowed
+                if (!followActionInFlight) isFollowed = info.isFollowed
                 updateFollowUi()
             } else if (!loadedInitialInfo) {
                 binding.tvName.text = binding.tvName.text.takeIf { it.isNotBlank() } ?: "加载失败"
@@ -622,7 +717,7 @@ class UpDetailActivity : BaseActivity() {
                     null
                 }
             if (relation != null) {
-                if (token != headerRequestToken) return@launch
+                if (profile != BiliClient.profileKey()) return@launch
                 binding.tvFansCount.text = Format.count(relation.follower)
             }
 
@@ -635,7 +730,7 @@ class UpDetailActivity : BaseActivity() {
                         null
                     }
                 if (upstat != null) {
-                    if (token != headerRequestToken) return@launch
+                    if (profile != BiliClient.profileKey()) return@launch
                     binding.tvLikesCount.text = Format.count(upstat.likes)
                     binding.tvPlayCount.text = Format.count(upstat.archiveView)
                 }
@@ -643,85 +738,49 @@ class UpDetailActivity : BaseActivity() {
         }
     }
 
-    private fun resetAndLoadArchive() {
-        if (forceFocusFirstContentAfterRefresh) {
-            pendingFocusFirstArchiveItemAfterLoad = true
-            archiveGridController?.parkFocusForDataSetReset()
-        } else {
-            val focused = currentFocus
-            if (focused != null && focused != binding.recycler && FocusTreeUtils.isDescendantOf(focused, binding.recycler)) {
-                pendingFocusFirstArchiveItemAfterLoad = true
-            }
-        }
-        archiveRequestToken++
-        loadedArchiveStableKeys.clear()
-        archiveNextPage = 1
-        archiveEndReached = false
-        archiveIsLoadingMore = false
-        archiveGridController?.clearPendingFocusAfterLoadMore()
-        archiveAdapter.submit(emptyList())
-        binding.swipeRefresh.isRefreshing = true
-        loadMoreArchive(isRefresh = true)
-    }
-
     private fun loadMoreArchive(isRefresh: Boolean = false) {
-        if (archiveIsLoadingMore || archiveEndReached) return
-        val token = archiveRequestToken
-        val targetPage = archiveNextPage.coerceAtLeast(1)
-        archiveIsLoadingMore = true
-        lifecycleScope.launch {
+        val request = archivePage.begin(isRefresh) ?: return
+        if (request.refresh) {
+            archiveJob?.cancel()
+            archiveGridController?.clearPendingFocusAfterLoadMore()
+        }
+        renderPageControls()
+        archiveJob = lifecycleScope.launch {
             try {
-                val page =
-                    BiliApi.spaceArcSearchPage(
-                        mid = mid,
-                        pn = targetPage,
-                        ps = 30,
-                    )
-                if (token != archiveRequestToken) return@launch
-
-                archiveNextPage = targetPage + 1
-                archiveEndReached = page.items.isEmpty() || !page.hasMore
-
-                val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(page.items, loadedArchiveStableKeys)
-                visibleItems.forEach { loadedArchiveStableKeys.add(it.stableKey()) }
-                if (isRefresh) archiveAdapter.submit(visibleItems) else archiveAdapter.append(visibleItems)
-
-                binding.recycler.post {
+                val page = BiliApi.spaceArcSearchPage(mid = mid, pn = request.page, ps = 30)
+                val fresh = VideoCardVisibilityFilter.filterVisibleFresh(
+                    page.items, if (request.refresh) emptySet() else loadedArchiveStableKeys,
+                )
+                if (!archivePage.complete(request, page.items.isEmpty() || !page.hasMore)) return@launch
+                if (request.refresh) {
+                    if (isArchiveVisible() && forceFocusFirstContentAfterRefresh && binding.recycler.hasFocus()) {
+                        archiveGridController?.parkFocusForDataSetReset()
+                    }
+                    archives.reset()
+                    loadedArchiveStableKeys.clear()
+                }
+                fresh.forEach { loadedArchiveStableKeys.add(it.stableKey()) }
+                val visible = archives.append(fresh)
+                if (request.refresh) archiveAdapter.submit(archives.visible) else archiveAdapter.append(visible)
+                if (!isArchiveVisible()) return@launch
+                renderPageControls()
+                val token = tabSwitchRequestToken
+                binding.recycler.postIfAlive(isAlive = { isArchiveVisible() && token == tabSwitchRequestToken && !archivePage.refreshing }) {
                     maybeConsumePendingFocusFirstContentAfterLoad()
-                    archiveGridController?.consumePendingFocusAfterLoadMore()
+                    if (visible.isEmpty()) archiveGridController?.restoreFocusAfterLoadFailure()
+                    else archiveGridController?.consumePendingFocusAfterLoadMore()
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("UpDetail", "loadArchive failed mid=$mid page=$targetPage", t)
+                if (!archivePage.fail(request)) return@launch
+                AppLog.e("UpDetail", "loadArchive failed mid=$mid page=${request.page}", t)
+                if (!isArchiveVisible()) return@launch
+                clearPendingPageFocus()
+                archiveGridController?.restoreFocusAfterLoadFailure()
+                renderPageControls()
                 AppToast.show(this@UpDetailActivity, getString(R.string.error_load_retry))
-            } finally {
-                if (token == archiveRequestToken) binding.swipeRefresh.isRefreshing = false
-                archiveIsLoadingMore = false
             }
         }
-    }
-
-    private fun resetAndLoadSeasonsSeries() {
-        if (forceFocusFirstContentAfterRefresh) {
-            pendingFocusFirstSectionItemAfterLoad = true
-            parkFocusInRecyclerForDataSetReset()
-        } else {
-            val focused = currentFocus
-            if (focused != null && focused != binding.recycler && FocusTreeUtils.isDescendantOf(focused, binding.recycler)) {
-                pendingFocusFirstSectionItemAfterLoad = true
-            }
-        }
-        seasonsSeriesRequestToken++
-        seasonsSeriesNextPage = 1
-        seasonsSeriesEndReached = false
-        seasonsSeriesIsLoadingMore = false
-        loadedSectionStableIds.clear()
-        seasonsSeriesSections.clear()
-        sectionPagingStates.clear()
-        sectionPendingAdvanceIndex.clear()
-        binding.swipeRefresh.isRefreshing = true
-        if (currentTab == UpTab.COLLECTION_SERIES) sectionAdapter.replaceAll(emptyList())
-        loadMoreSeasonsSeries(isRefresh = true)
     }
 
     private fun ensureSectionPagingState(section: UpDetailSection): SectionPagingState {
@@ -744,10 +803,11 @@ class UpDetailActivity : BaseActivity() {
 
     private fun onSectionLoadMoreRequested(section: UpDetailSection, requestedNextIndex: Int) {
         val stableId = section.stableId
-        val latest = seasonsSeriesSections.firstOrNull { it.stableId == stableId } ?: section
-        val state = ensureSectionPagingState(latest)
+        if (!isSectionsVisible() || sectionsPage.refreshing) return
+        val latest = seasonsSeriesSections.firstOrNull { it.stableId == stableId } ?: return
+        val state = sectionPagingStates[stableId] ?: ensureSectionPagingState(latest)
         if (state.isLoading || state.endReached) return
-        sectionPendingAdvanceIndex[stableId] = requestedNextIndex.coerceAtLeast(0)
+        if (requestedNextIndex >= 0) sectionPendingAdvanceIndex[stableId] = requestedNextIndex
         loadMoreSectionVideos(section = latest, state = state)
     }
 
@@ -799,9 +859,11 @@ class UpDetailActivity : BaseActivity() {
 
     private fun loadMoreSectionVideos(section: UpDetailSection, state: SectionPagingState) {
         if (state.isLoading || state.endReached) return
-        val token = seasonsSeriesRequestToken
+        val stableId = section.stableId
         val targetPage = state.nextPage.coerceAtLeast(1)
         state.isLoading = true
+        state.failed = false
+        sectionAdapter.refreshAction(stableId)
         val ownerFallback = binding.tvName.text?.toString().orEmpty().trim()
         lifecycleScope.launch {
             try {
@@ -839,7 +901,7 @@ class UpDetailActivity : BaseActivity() {
                             )
                         }
                     }
-                if (token != seasonsSeriesRequestToken) return@launch
+                if (sectionPagingStates[stableId] !== state) return@launch
 
                 val newVideos =
                     buildList {
@@ -861,78 +923,78 @@ class UpDetailActivity : BaseActivity() {
                     state.endReached = true
                 }
 
+                val pendingIndex = sectionPendingAdvanceIndex.remove(stableId)
                 if (newVideos.isNotEmpty()) {
-                    val stableId = section.stableId
-                    appendVideosToSectionInMemory(stableId, newVideos)
-                    sectionAdapter.appendVideos(stableId, newVideos)
-
-                    val pendingIndex = sectionPendingAdvanceIndex.remove(stableId)
-                    if (pendingIndex != null) {
-                        binding.recycler.post { sectionAdapter.requestVideoFocus(stableId, pendingIndex) }
+                    val updated = appendVideosToSectionInMemory(stableId, newVideos) ?: return@launch
+                    sectionAdapter.appendVideos(updated, newVideos)
+                    if (pendingIndex != null && isSectionsVisible()) {
+                        val token = tabSwitchRequestToken
+                        binding.recycler.postIfAlive(isAlive = {
+                            token == tabSwitchRequestToken && isSectionsVisible() &&
+                                !sectionsPage.refreshing && sectionPagingStates[stableId] === state &&
+                                hasWindowFocus() && !binding.recycler.isInTouchMode
+                        }) { sectionAdapter.advanceIfStillFocused(stableId, pendingIndex) }
                     }
-                } else {
-                    sectionPendingAdvanceIndex.remove(section.stableId)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                val msg =
-                    (t as? BiliApiException)?.apiMessage?.trim()?.takeIf { it.isNotBlank() }
-                        ?: t.message.orEmpty()
-                AppLog.w("UpDetail", "loadSectionVideos failed mid=$mid section=${section.stableId} page=$targetPage", t)
-                AppToast.show(this@UpDetailActivity, msg.ifBlank { "加载失败" })
-                sectionPendingAdvanceIndex.remove(section.stableId)
+                if (sectionPagingStates[stableId] !== state) return@launch
+                state.failed = true
+                AppLog.w("UpDetail", "loadSectionVideos failed mid=$mid section=$stableId page=$targetPage", t)
+                if (isSectionsVisible()) AppToast.show(this@UpDetailActivity, getString(R.string.error_load_retry))
+                sectionPendingAdvanceIndex.remove(stableId)
             } finally {
                 state.isLoading = false
+                if (!isDestroyed && sectionPagingStates[stableId] === state) sectionAdapter.refreshAction(stableId)
             }
         }
     }
 
     private fun loadMoreSeasonsSeries(isRefresh: Boolean = false) {
-        if (seasonsSeriesIsLoadingMore || seasonsSeriesEndReached) return
-        val token = seasonsSeriesRequestToken
-        val targetPage = seasonsSeriesNextPage.coerceAtLeast(1)
-        seasonsSeriesIsLoadingMore = true
-        val ownerFallback = binding.tvName.text?.toString().orEmpty().trim()
-        lifecycleScope.launch {
+        val request = sectionsPage.begin(isRefresh) ?: return
+        if (request.refresh) {
+            sectionsJob?.cancel()
+            sectionPendingAdvanceIndex.clear()
+        }
+        renderPageControls()
+        sectionsJob = lifecycleScope.launch {
             try {
-                val parsed = BiliApi.collectionSections(mid = mid, pageNum = targetPage, pageSize = 10)
-                if (token != seasonsSeriesRequestToken) return@launch
-
-                val hasAny = parsed.sections.isNotEmpty()
-                seasonsSeriesNextPage = targetPage + 1
-                seasonsSeriesEndReached =
-                    when {
-                        parsed.totalPages > 0 -> targetPage >= parsed.totalPages
-                        else -> !hasAny
+                val parsed = BiliApi.collectionSections(mid = mid, pageNum = request.page, pageSize = 10)
+                val owner = binding.tvName.text?.toString().orEmpty().trim()
+                val inserted = parsed.sections.map { it.toUpDetailSection(owner) }
+                    .filter { request.refresh || it.stableId !in loadedSectionStableIds }
+                    .distinctBy { it.stableId }
+                val end = parsed.sections.isEmpty() || (parsed.totalPages > 0 && request.page >= parsed.totalPages)
+                if (!sectionsPage.complete(request, end)) return@launch
+                if (request.refresh) {
+                    if (isSectionsVisible() && forceFocusFirstContentAfterRefresh && binding.recycler.hasFocus()) {
+                        parkFocusInRecyclerForDataSetReset()
                     }
-
-                val inserted = ArrayList<UpDetailSection>(parsed.sections.size)
-                for (apiSection in parsed.sections) {
-                    val section = apiSection.toUpDetailSection(ownerFallback = ownerFallback)
-                    if (!loadedSectionStableIds.add(section.stableId)) continue
+                    loadedSectionStableIds.clear()
+                    seasonsSeriesSections.clear()
+                    sectionPagingStates.clear()
+                    sectionPendingAdvanceIndex.clear()
+                }
+                for (section in inserted) {
+                    loadedSectionStableIds.add(section.stableId)
                     seasonsSeriesSections.add(section)
-                    inserted.add(section)
                     ensureSectionPagingState(section)
                 }
-
-                if (currentTab == UpTab.COLLECTION_SERIES) {
-                    if (isRefresh) sectionAdapter.replaceAll(seasonsSeriesSections) else sectionAdapter.appendSections(inserted)
-                }
-
-                binding.recycler.post {
-                    // Always run: this might be triggered by DPAD_DOWN on tabs, not only pull-to-refresh.
+                if (!isSectionsVisible()) return@launch
+                if (request.refresh) sectionAdapter.replaceAll(seasonsSeriesSections) else sectionAdapter.appendSections(inserted)
+                renderPageControls()
+                val token = tabSwitchRequestToken
+                binding.recycler.postIfAlive(isAlive = { isSectionsVisible() && token == tabSwitchRequestToken && !sectionsPage.refreshing }) {
                     maybeConsumePendingFocusFirstContentAfterLoad()
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("UpDetail", "loadSeasonsSeries failed mid=$mid page=$targetPage", t)
-                val msg =
-                    (t as? BiliApiException)?.apiMessage?.trim()?.takeIf { it.isNotBlank() }
-                        ?: t.message.orEmpty()
-                AppToast.show(this@UpDetailActivity, msg.ifBlank { "加载失败" })
-            } finally {
-                if (token == seasonsSeriesRequestToken) binding.swipeRefresh.isRefreshing = false
-                seasonsSeriesIsLoadingMore = false
+                if (!sectionsPage.fail(request)) return@launch
+                AppLog.e("UpDetail", "loadSeasonsSeries failed mid=$mid page=" + request.page, t)
+                if (!isSectionsVisible()) return@launch
+                clearPendingPageFocus()
+                renderPageControls()
+                AppToast.show(this@UpDetailActivity, getString(R.string.error_load_retry))
             }
         }
     }
@@ -947,16 +1009,34 @@ class UpDetailActivity : BaseActivity() {
         val selfMid = BiliClient.cookies.getCookieValue("DedeUserID")?.trim()?.toLongOrNull()
         if (selfMid != null && selfMid == mid) return
 
-        val wantFollow = !isFollowed
+        val profile = BiliClient.profileKey()
+        if (isFollowed) {
+            val name = binding.tvName.text.toString().ifBlank { "UID $mid" }
+            AppPopup.confirm(
+                context = this,
+                title = getString(R.string.up_unfollow),
+                message = getString(R.string.up_unfollow_confirm, name),
+                positiveText = getString(R.string.up_unfollow),
+                preferCancel = true,
+                onPositive = { changeFollow(profile, wantFollow = false) },
+            )
+        } else changeFollow(profile, wantFollow = true)
+    }
+
+    private fun changeFollow(profile: String, wantFollow: Boolean) {
+        if (isFinishing || isDestroyed || followActionInFlight || isFollowed == wantFollow) return
+        if (profile != BiliClient.profileKey() || !BiliClient.cookies.hasSessData()) return
         followActionInFlight = true
         updateFollowUi()
         lifecycleScope.launch {
             try {
                 BiliApi.modifyRelation(fid = mid, act = if (wantFollow) 1 else 2, reSrc = 11)
+                if (profile != BiliClient.profileKey()) return@launch
                 isFollowed = wantFollow
                 AppToast.show(this@UpDetailActivity, if (wantFollow) "已关注" else "已取消关注")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (profile != BiliClient.profileKey()) return@launch
                 AppLog.w("UpDetail", "modifyRelation failed mid=$mid wantFollow=$wantFollow", t)
                 val raw =
                     (t as? BiliApiException)?.apiMessage?.takeIf { it.isNotBlank() }
@@ -968,9 +1048,11 @@ class UpDetailActivity : BaseActivity() {
                     }
                 AppToast.show(this@UpDetailActivity, if (msg.isBlank()) "操作失败" else msg)
             } finally {
-                followActionInFlight = false
-                updateFollowUi()
-                loadHeader()
+                if (!isFinishing && !isDestroyed && pageProfile == profile && profile == BiliClient.profileKey()) {
+                    followActionInFlight = false
+                    updateFollowUi()
+                    loadHeader()
+                }
             }
         }
     }
@@ -1001,63 +1083,36 @@ class UpDetailActivity : BaseActivity() {
     }
 
     private fun focusGridAt(position: Int) {
-        val recycler = binding.recycler
-        recycler.post outer@{
-            if (isFinishing || isDestroyed) return@outer
-            val vh = recycler.findViewHolderForAdapterPosition(position)
-            if (vh != null) {
-                vh.itemView.requestFocus()
-                return@outer
-            }
-            recycler.scrollToPosition(position)
-            recycler.post inner@{
-                if (isFinishing || isDestroyed) return@inner
-                recycler.findViewHolderForAdapterPosition(position)?.itemView?.requestFocus() ?: recycler.requestFocus()
-            }
-        }
+        val token = tabSwitchRequestToken
+        binding.recycler.requestFocusAdapterPositionReliable(
+            position = position, smoothScroll = false,
+            isAlive = { isArchiveVisible() && token == tabSwitchRequestToken && !PopupHost.from(this).hasModalView() },
+            onFocused = {},
+        )
     }
 
     private fun focusFirstSectionVideo() {
+        val token = tabSwitchRequestToken
         val recycler = binding.recycler
-        recycler.post outer@{
-            if (isFinishing || isDestroyed) return@outer
-
-            val outerVh = recycler.findViewHolderForAdapterPosition(0)
-            val innerRecycler =
-                outerVh?.itemView?.findViewById<RecyclerView>(R.id.recycler_videos)
-            if (innerRecycler != null) {
-                val innerVh = innerRecycler.findViewHolderForAdapterPosition(0)
-                if (innerVh != null) {
-                    innerVh.itemView.requestFocus()
-                    return@outer
-                }
-                innerRecycler.scrollToPosition(0)
-                innerRecycler.post {
-                    if (isFinishing || isDestroyed) return@post
-                    innerRecycler.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() ?: innerRecycler.requestFocus()
-                }
-                return@outer
-            }
-
-            recycler.scrollToPosition(0)
-            recycler.post inner@{
-                if (isFinishing || isDestroyed) return@inner
-                val vh = recycler.findViewHolderForAdapterPosition(0)
-                val inner =
-                    vh?.itemView?.findViewById<RecyclerView>(R.id.recycler_videos)
-                        ?: return@inner
-                inner.scrollToPosition(0)
-                inner.post {
-                    if (isFinishing || isDestroyed) return@post
-                    inner.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() ?: inner.requestFocus()
+        val isAlive = { isSectionsVisible() && token == tabSwitchRequestToken && !PopupHost.from(this).hasModalView() }
+        if (!isAlive()) return
+        recycler.scrollToPosition(0)
+        recycler.postIfAlive(isAlive = isAlive) {
+            val first = seasonsSeriesSections.firstOrNull() ?: return@postIfAlive
+            if (!sectionAdapter.requestVideoFocus(first.stableId, 0)) {
+                recycler.postOnAnimation {
+                    if (isAlive()) sectionAdapter.requestVideoFocus(first.stableId, 0)
                 }
             }
         }
     }
 
     private fun maybeConsumePendingFocusFirstContentAfterLoad() {
-        if (!hasWindowFocus()) return
-
+        if (!hasWindowFocus() || activePage().refreshing || PopupHost.from(this).hasModalView()) return
+        if (binding.root.isInTouchMode || (forceFocusFirstContentAfterRefresh && !binding.recycler.hasFocus() && currentFocus != null)) {
+            clearPendingPageFocus()
+            return
+        }
         val force = forceFocusFirstContentAfterRefresh
         if (!force) {
             val focused = currentFocus
@@ -1071,18 +1126,14 @@ class UpDetailActivity : BaseActivity() {
         when (currentTab) {
             UpTab.ARCHIVE -> {
                 if (!force && !pendingFocusFirstArchiveItemAfterLoad) return
-                if (archiveAdapter.itemCount <= 0) return
-                pendingFocusFirstArchiveItemAfterLoad = false
-                forceFocusFirstContentAfterRefresh = false
-                focusGridAt(0)
+                clearPendingPageFocus()
+                if (archiveAdapter.itemCount <= 0) archiveSearch.focusSearch() else focusGridAt(0)
             }
 
             UpTab.COLLECTION_SERIES -> {
                 if (!force && !pendingFocusFirstSectionItemAfterLoad) return
-                if (seasonsSeriesSections.isEmpty()) return
-                pendingFocusFirstSectionItemAfterLoad = false
-                forceFocusFirstContentAfterRefresh = false
-                focusFirstSectionVideo()
+                clearPendingPageFocus()
+                if (seasonsSeriesSections.isEmpty()) focusTabsFromContentEdge() else focusFirstSectionVideo()
             }
         }
     }
@@ -1099,7 +1150,6 @@ class UpDetailActivity : BaseActivity() {
 
     private fun installArchiveGridController() {
         if (archiveGridController != null) return
-        archiveGridController?.release()
         archiveGridController =
             DpadGridController(
                 recyclerView = binding.recycler,
@@ -1117,7 +1167,7 @@ class UpDetailActivity : BaseActivity() {
                             switchToNextTabFromContentEdge()
                         }
 
-                        override fun canLoadMore(): Boolean = !archiveEndReached
+                        override fun canLoadMore(): Boolean = !archivePage.end && !archivePage.failed && !archivePage.refreshing
 
                         override fun loadMore() {
                             loadMoreArchive()
@@ -1144,7 +1194,10 @@ class UpDetailActivity : BaseActivity() {
         val next = cur + 1
         if (next >= binding.tabLayout.tabCount) return false
         binding.tabLayout.getTabAt(next)?.select() ?: return false
-        binding.recycler.postIfAlive(isAlive = { !isFinishing && !isDestroyed }) { requestFocusFirstContentFromTab() }
+        val token = tabSwitchRequestToken
+        binding.recycler.postIfAlive(isAlive = { !isFinishing && !isDestroyed && token == tabSwitchRequestToken }) {
+            requestFocusFirstContentFromTab()
+        }
         return true
     }
 
@@ -1153,7 +1206,10 @@ class UpDetailActivity : BaseActivity() {
         val prev = cur - 1
         if (prev < 0) return false
         binding.tabLayout.getTabAt(prev)?.select() ?: return false
-        binding.recycler.postIfAlive(isAlive = { !isFinishing && !isDestroyed }) { requestFocusFirstContentFromTab() }
+        val token = tabSwitchRequestToken
+        binding.recycler.postIfAlive(isAlive = { !isFinishing && !isDestroyed && token == tabSwitchRequestToken }) {
+            requestFocusFirstContentFromTab()
+        }
         return true
     }
 
@@ -1161,8 +1217,8 @@ class UpDetailActivity : BaseActivity() {
         buildPagedVideoCardPlaybackHandle(
             source = "UpDetail:$mid:archive",
             cardsProvider = archiveAdapter::snapshot,
-            nextCursorProvider = { archiveNextPage },
-            hasMoreProvider = { !archiveEndReached },
+            nextCursorProvider = { archivePage.nextPage },
+            hasMoreProvider = { !archivePage.end && !archives.active },
         ) { pageNum ->
             val targetPage = pageNum.coerceAtLeast(1)
             val page = BiliApi.spaceArcSearchPage(mid = mid, pn = targetPage, ps = 30)

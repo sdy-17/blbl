@@ -1,0 +1,29 @@
+name: Android checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;34.0.0"
+      - name: Test, lint and build debug and preview
+        run: ./gradlew --no-daemon --max-workers=2 --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assemblePreview :app:lintPreview
+      - name: Verify release shrinking in a separate JVM
+        run: ./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" :app:minifyReleaseWithR8

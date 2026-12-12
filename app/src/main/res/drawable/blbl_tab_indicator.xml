@@ -4,7 +4,8 @@
     android:insetRight="4dp">
 
     <shape android:shape="rectangle">
-        <size android:height="2dp" />
+        <size android:height="3dp" />
+        <corners android:radius="2dp" />
         <solid android:color="?attr/blblAccent" />
     </shape>
 </inset>

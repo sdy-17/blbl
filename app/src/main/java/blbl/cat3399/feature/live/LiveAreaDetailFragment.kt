@@ -89,6 +89,7 @@ class LiveAreaDetailFragment : Fragment() {
                 }
         }
 
+        adapter.onSave = { room -> confirmSavingLiveRoom(room, adapter) }
         binding.recycler.adapter = adapter
         binding.recycler.setHasFixedSize(true)
         binding.recycler.layoutManager = GridLayoutManager(requireContext(), spanCountForWidth())
@@ -144,6 +145,7 @@ class LiveAreaDetailFragment : Fragment() {
                 config =
                     DpadGridController.Config(
                         isEnabled = { _binding != null && isResumed },
+                        enableCenterLongPressToLongClick = true,
                     ),
             ).also { it.install() }
         viewportFillMonitor?.release()
@@ -167,12 +169,18 @@ class LiveAreaDetailFragment : Fragment() {
         dpadGridController = null
         viewportFillMonitor?.release()
         viewportFillMonitor = null
+        binding.recycler.adapter = null
         _binding = null
         super.onDestroyView()
     }
 
+    internal fun updateSavedBadges(ids: Set<Long>) {
+        if (::adapter.isInitialized) adapter.updateSaved(ids)
+    }
+
     override fun onResume() {
         super.onResume()
+        updateSavedBadges(LiveRoomStore.from(requireContext()).read().ids)
         applyBackButtonSizing()
         updateRecyclerSpanCountIfNeeded(force = true)
         viewportFillMonitor?.scheduleCheck()
@@ -332,6 +340,8 @@ class LiveAreaDetailFragment : Fragment() {
                 AppLog.i("LiveAreaDetail", "load ok pid=$parentAreaId aid=$areaId page=${page - 1} add=${filtered.size} total=${adapter.itemCount} cost=${SystemClock.uptimeMillis() - startAt}ms")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (token != requestToken) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
                 AppLog.e("LiveAreaDetail", "load failed pid=$parentAreaId aid=$areaId page=$page", t)
                 context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {

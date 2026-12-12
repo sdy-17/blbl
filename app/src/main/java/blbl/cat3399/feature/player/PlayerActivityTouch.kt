@@ -180,7 +180,7 @@ private class VodPlayerTouchHost(
         playerActivity.holdScrubPreviewPosMs = null
         playerActivity.scrubbing = false
         if (commit && engine != null) {
-            engine.seekTo(targetMs)
+            playerActivity.commitUserSeek(engine, targetMs)
             playerActivity.requestDanmakuSegmentsForPosition(targetMs, immediate = true)
             playerActivity.requestReportProgressOnce(reason = "user_seek_end")
             playerActivity.showSeekOsd(
@@ -359,12 +359,21 @@ internal class PlayerTouchController(
 
     fun isTouchLocked(): Boolean = touchLocked
 
+    fun isGestureActive(): Boolean = pointerDown || boostActive || gestureMode != TouchGestureMode.None
+
     fun onControlsStateChanged() {
         if (!touchLocked) {
             lockedButtonVisible = false
             lockUiHideJob?.cancel()
         }
         updateLockUi()
+    }
+
+    fun cancelBoostForPause() {
+        pendingRightEdgeBoostJob?.cancel()
+        pendingRightEdgeBoostJob = null
+        boostPrevPlayWhenReady = false
+        stopBoostPlayback()
     }
 
     fun onStop() {
@@ -609,11 +618,7 @@ internal class PlayerTouchController(
         val seekDelegate = host.seekDelegate ?: return
         val target = touchSeekPreviewPosMs ?: touchSeekStartPosMs
         touchSeekPreviewPosMs = null
-        seekDelegate.finishTouchSeek(
-            targetMs = target,
-            durationMs = touchSeekDurationMs,
-            commit = commitSeek,
-        )
+        seekDelegate.finishTouchSeek(targetMs = target, durationMs = touchSeekDurationMs, commit = commitSeek)
     }
 
     private fun startBrightnessGesture() {
@@ -787,14 +792,11 @@ internal class PlayerTouchController(
     }
 
     private fun computeSeekDeltaMs(dx: Float, width: Float, durationMs: Long): Long {
-        val fullWidthMs =
-            (durationMs.toDouble() * PlayerActivity.TOUCH_GESTURE_SEEK_RATIO.toDouble())
-                .roundToInt()
-                .toLong()
-                .coerceIn(
-                    PlayerActivity.TOUCH_GESTURE_SEEK_MIN_FULL_WIDTH_MS,
-                    PlayerActivity.TOUCH_GESTURE_SEEK_MAX_FULL_WIDTH_MS,
-                )
+        val scaled = durationMs.toDouble() * PlayerActivity.TOUCH_GESTURE_SEEK_RATIO.toDouble()
+        val fullWidthMs = scaled.roundToInt().toLong().coerceIn(
+            PlayerActivity.TOUCH_GESTURE_SEEK_MIN_FULL_WIDTH_MS,
+            PlayerActivity.TOUCH_GESTURE_SEEK_MAX_FULL_WIDTH_MS,
+        )
         return (fullWidthMs.toDouble() * (dx.toDouble() / width.toDouble())).roundToInt().toLong()
     }
 

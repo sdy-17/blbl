@@ -3,7 +3,6 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/blblPageBackdrop"
     android:clipChildren="false"
     android:clipToPadding="false">
 
@@ -11,6 +10,7 @@
         android:id="@+id/btn_back"
         android:layout_width="@dimen/sidebar_settings_size"
         android:layout_height="@dimen/sidebar_settings_size"
+        android:contentDescription="@string/action_back"
         android:layout_margin="12dp"
         android:background="?attr/blblFocusBgRound"
         android:focusable="true"
@@ -26,7 +26,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="12dp"
-        android:text="设置"
+        android:text="@string/tab_settings"
         android:textColor="?attr/blblOnPageBackdrop"
         android:textSize="22sp"
         android:textStyle="bold"
@@ -34,32 +34,86 @@
         app:layout_constraintStart_toEndOf="@id/btn_back"
         app:layout_constraintTop_toTopOf="@id/btn_back" />
 
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/list_top"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_begin="@dimen/settings_right_content_padding_top" />
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler_left"
-        android:layout_width="252dp"
+        android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginTop="12dp"
         android:clipChildren="false"
         android:clipToPadding="false"
         android:paddingBottom="16dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/btn_back" />
+        app:layout_constraintTop_toTopOf="@id/list_top"
+        app:layout_constraintWidth_max="252dp"
+        app:layout_constraintWidth_min="132dp"
+        app:layout_constraintWidth_percent="0.24" />
+
+    <TextView
+        android:id="@+id/tv_section"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="30dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="?attr/blblOnPageBackdrop"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintBottom_toBottomOf="@id/btn_back"
+        app:layout_constraintEnd_toStartOf="@id/tv_position"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintHorizontal_chainStyle="packed"
+        app:layout_constraintStart_toEndOf="@id/recycler_left"
+        app:layout_constraintTop_toTopOf="@id/btn_back" />
+
+    <TextView
+        android:id="@+id/tv_position"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="8dp"
+        android:importantForAccessibility="no"
+        android:maxLines="1"
+        android:textColor="?attr/blblOnPageBackdropSecondary"
+        android:textSize="15sp"
+        app:layout_constraintBaseline_toBaselineOf="@id/tv_section"
+        app:layout_constraintEnd_toStartOf="@id/btn_find"
+        app:layout_constraintStart_toEndOf="@id/tv_section" />
+
+    <TextView
+        android:id="@+id/btn_find"
+        style="@style/LibraryControl"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="@dimen/settings_content_padding_h"
+        android:drawablePadding="8dp"
+        android:text="@string/settings_find"
+        app:drawableStartCompat="@drawable/ic_nav_search"
+        app:drawableTint="?attr/blblOnPageBackdrop"
+        app:layout_constraintBottom_toBottomOf="@id/btn_back"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="@id/btn_back" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler_right"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="16dp"
         android:clipChildren="true"
         android:clipToPadding="false"
         android:paddingStart="@dimen/settings_content_padding_h"
-        android:paddingTop="@dimen/settings_right_content_padding_top"
+        android:paddingTop="4dp"
         android:paddingEnd="@dimen/settings_content_padding_h"
         android:paddingBottom="@dimen/settings_content_padding_v"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/recycler_left"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toTopOf="@id/list_top" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

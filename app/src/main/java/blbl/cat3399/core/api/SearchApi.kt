@@ -54,67 +54,23 @@ internal object SearchApi {
         return json.optJSONObject("data")?.optString("show_name")?.takeIf { it.isNotBlank() }
     }
 
-    suspend fun searchHot(limit: Int = 10): List<String> {
-        val keys = BiliClient.ensureWbiKeys()
-        val url =
-            BiliClient.signedWbiUrl(
-                path = "/x/web-interface/wbi/search/square",
-                params = mapOf("limit" to limit.coerceIn(1, 50).toString()),
-                keys = keys,
-            )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val list = json.optJSONObject("data")?.optJSONObject("trending")?.optJSONArray("list") ?: JSONArray()
-        return withContext(Dispatchers.Default) {
-            val out = ArrayList<String>(list.length())
-            for (i in 0 until list.length()) {
-                val obj = list.optJSONObject(i) ?: continue
-                val name = obj.optString("show_name", obj.optString("keyword", "")).trim()
-                if (name.isNotBlank()) out.add(name)
-            }
-            out
-        }
+    private val keywords = SearchKeywords { url ->
+        BiliClient.requestStringResponse(url, method = "GET", noCookies = true)
     }
 
-    suspend fun searchSuggest(term: String): List<String> {
-        val t = term.trim()
-        if (t.isBlank()) return emptyList()
-        val url =
-            BiliClient.withQuery(
-                "https://s.search.bilibili.com/main/suggest",
-                mapOf(
-                    "term" to t,
-                    "main_ver" to "v1",
-                    "func" to "suggest",
-                    "suggest_type" to "accurate",
-                    "sub_type" to "tag",
-                ),
-            )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) return emptyList()
-        val tags = json.optJSONObject("result")?.optJSONArray("tag") ?: JSONArray()
-        return withContext(Dispatchers.Default) {
-            val out = ArrayList<String>(tags.length())
-            for (i in 0 until tags.length()) {
-                val obj = tags.optJSONObject(i) ?: continue
-                val value = obj.optString("value", "").trim()
-                if (value.isNotBlank()) out.add(value)
-            }
-            out
-        }
-    }
+    suspend fun searchHot(limit: Int = 10): List<String> =
+        withContext(Dispatchers.Default) { keywords.hot(limit) }
+
+    suspend fun searchSuggest(term: String): List<String> =
+        withContext(Dispatchers.Default) { keywords.suggest(term) }
 
     suspend fun searchVideo(
         keyword: String,
         page: Int = 1,
         order: String = "totalrank",
+        filters: VideoSearchFilters = VideoSearchFilters(),
     ): BiliApi.PagedResult<VideoCard> {
-        return searchVideoInner(keyword = keyword, page = page, order = order, allowRetry = true)
+        return searchVideoInner(keyword = keyword, page = page, order = order, filters = filters, allowRetry = true)
     }
 
     suspend fun searchMediaFt(
@@ -168,28 +124,17 @@ internal object SearchApi {
                 keys = keys,
             )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            if (code == -412 && allowRetry) {
-                ensureSearchCookies(force = true)
-                return searchMediaInner(
-                    keyword = keyword,
-                    page = page,
-                    order = order,
-                    searchType = searchType,
-                    allowRetry = false,
-                )
-            }
-            throw BiliApiException(apiCode = code, apiMessage = msg)
+        if (json.optInt("code", -1) == -412 && allowRetry) {
+            ensureSearchCookies(force = true)
+            return searchMediaInner(
+                keyword = keyword,
+                page = page,
+                order = order,
+                searchType = searchType,
+                allowRetry = false,
+            )
         }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val result = data.optJSONArray("result") ?: JSONArray()
-        val p = data.optInt("page", page)
-        val pages = data.optInt("numPages", 0)
-        val total = data.optInt("numResults", 0)
-        val seasons = withContext(Dispatchers.Default) { parseSearchMediaCards(result) }
-        return BiliApi.PagedResult(items = seasons, page = p, pages = pages, total = total)
+        return withContext(Dispatchers.Default) { parseResultPage(json, page, ::parseSearchMediaCards) }
     }
 
     suspend fun searchLiveRoom(
@@ -222,27 +167,16 @@ internal object SearchApi {
                 keys = keys,
             )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            if (code == -412 && allowRetry) {
-                ensureSearchCookies(force = true)
-                return searchLiveRoomInner(
-                    keyword = keyword,
-                    page = page,
-                    order = order,
-                    allowRetry = false,
-                )
-            }
-            throw BiliApiException(apiCode = code, apiMessage = msg)
+        if (json.optInt("code", -1) == -412 && allowRetry) {
+            ensureSearchCookies(force = true)
+            return searchLiveRoomInner(
+                keyword = keyword,
+                page = page,
+                order = order,
+                allowRetry = false,
+            )
         }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val result = data.optJSONArray("result") ?: JSONArray()
-        val p = data.optInt("page", page)
-        val pages = data.optInt("numPages", 0)
-        val total = data.optInt("numResults", 0)
-        val rooms = withContext(Dispatchers.Default) { parseSearchLiveRoomCards(result) }
-        return BiliApi.PagedResult(items = rooms, page = p, pages = pages, total = total)
+        return withContext(Dispatchers.Default) { parseResultPage(json, page, ::parseSearchLiveRoomCards) }
     }
 
     suspend fun searchUser(
@@ -288,35 +222,25 @@ internal object SearchApi {
                 keys = keys,
             )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            if (code == -412 && allowRetry) {
-                ensureSearchCookies(force = true)
-                return searchUserInner(
-                    keyword = keyword,
-                    page = page,
-                    order = order,
-                    orderSort = orderSort,
-                    userType = userType,
-                    allowRetry = false,
-                )
-            }
-            throw BiliApiException(apiCode = code, apiMessage = msg)
+        if (json.optInt("code", -1) == -412 && allowRetry) {
+            ensureSearchCookies(force = true)
+            return searchUserInner(
+                keyword = keyword,
+                page = page,
+                order = order,
+                orderSort = orderSort,
+                userType = userType,
+                allowRetry = false,
+            )
         }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val result = data.optJSONArray("result") ?: JSONArray()
-        val p = data.optInt("page", page)
-        val pages = data.optInt("numPages", 0)
-        val total = data.optInt("numResults", 0)
-        val users = withContext(Dispatchers.Default) { parseSearchUsers(result) }
-        return BiliApi.PagedResult(items = users, page = p, pages = pages, total = total)
+        return withContext(Dispatchers.Default) { parseResultPage(json, page, ::parseSearchUsers) }
     }
 
     private suspend fun searchVideoInner(
         keyword: String,
         page: Int,
         order: String,
+        filters: VideoSearchFilters,
         allowRetry: Boolean,
     ): BiliApi.PagedResult<VideoCard> {
         ensureSearchCookies()
@@ -327,7 +251,7 @@ internal object SearchApi {
                 "keyword" to keyword,
                 "order" to order,
                 "page" to page.coerceAtLeast(1).toString(),
-            )
+            ) + filters.parameters()
         val url =
             BiliClient.signedWbiUrl(
                 path = "/x/web-interface/wbi/search/type",
@@ -335,22 +259,32 @@ internal object SearchApi {
                 keys = keys,
             )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            if (code == -412 && allowRetry) {
-                ensureSearchCookies(force = true)
-                return searchVideoInner(keyword = keyword, page = page, order = order, allowRetry = false)
-            }
-            throw BiliApiException(apiCode = code, apiMessage = msg)
+        if (json.optInt("code", -1) == -412 && allowRetry) {
+            ensureSearchCookies(force = true)
+            return searchVideoInner(keyword = keyword, page = page, order = order, filters = filters, allowRetry = false)
         }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val result = data.optJSONArray("result") ?: JSONArray()
-        val p = data.optInt("page", page)
-        val pages = data.optInt("numPages", 0)
-        val total = data.optInt("numResults", 0)
-        val cards = withContext(Dispatchers.Default) { parseSearchVideoCards(result) }
-        return BiliApi.PagedResult(items = cards, page = p, pages = pages, total = total)
+        return withContext(Dispatchers.Default) { parseResultPage(json, page, ::parseSearchVideoCards) }
+    }
+
+    /** A broken envelope is a load error. The API can use either [] or null for an empty search. */
+    internal fun <T> parseResultPage(
+        json: JSONObject,
+        requestedPage: Int,
+        readCards: (JSONArray) -> List<T>,
+    ): BiliApi.PagedResult<T> {
+        val code = json.optInt("code", -1)
+        if (code != 0) throw BiliApiException(code, json.optString("message", json.optString("msg", "")))
+        val data = json.optJSONObject("data") ?: error("search_missing_data")
+        val page = data.optInt("page", requestedPage)
+        val pages = data.optInt("numPages", -1)
+        val total = data.optInt("numResults", -1)
+        val rows = data.optJSONArray("result")
+        val empty = total == 0 || (total < 0 && pages == 0) || (pages > 0 && requestedPage > pages)
+        check(rows != null || (data.isNull("result") && empty)) { "search_invalid_result" }
+        val items = if (rows == null || rows.length() == 0) emptyList() else {
+            readCards(rows).also { check(it.isNotEmpty()) { "search_unreadable_result" } }
+        }
+        return BiliApi.PagedResult(items, page, pages.coerceAtLeast(0), total.coerceAtLeast(0))
     }
 
     internal fun parseSearchMediaCards(arr: JSONArray): List<BangumiSeason> {
@@ -501,6 +435,6 @@ internal object SearchApi {
 
     private suspend fun ensureSearchCookies(force: Boolean = false) {
         if (!force && !BiliClient.cookies.getCookieValue("buvid3").isNullOrBlank()) return
-        runCatching { BiliClient.getBytes("https://www.bilibili.com/") }
+        runCatching { BiliClient.refreshHomepageCookies() }
     }
 }

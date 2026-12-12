@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_local_search">搜索历史</string>
+    <string name="history_search_title">搜索已加载的观看记录</string>
+    <string name="history_search_hint">标题、UP 主、直播间号或分区，空格分隔多个词</string>
+    <string name="history_progress">观看状态</string>
+    <string name="history_unfinished">没看完</string>
+    <string name="history_finished">已看完</string>
+    <string name="history_on_air">正在直播</string>
+    <string name="history_search_count">匹配 %1$d / %2$d 条</string>
+    <string name="history_search_more">继续查找更早的记录</string>
+    <string name="history_search_clear">无匹配记录，按确认清空筛选</string>
+    <string name="history_clear_filters">清空筛选</string>
+    <string name="history_search_busy">正在查找更早的记录…</string>
+    <string name="my_folders_empty">暂无收藏夹，按确认刷新</string>
+    <string name="my_folders_search">搜索收藏夹</string>
+    <string name="my_folders_hint">输入收藏夹名称，空格分隔多个词</string>
+    <string name="my_folders_count">共 %1$d 个收藏夹</string>
+    <string name="my_folders_hits">匹配 %1$d / %2$d 个收藏夹</string>
+    <string name="my_folders_clear">没有匹配的收藏夹，按确认清空搜索</string>
+    <string name="my_folders_login">登录后查看收藏夹，按确认登录</string>
+    <string name="my_continue_hint">最近没看完的视频 · 按确认继续，长按从头播放</string>
+    <string name="my_restart_video">从头播放</string>
+    <string name="my_library_login">按确认扫码登录</string>
+</resources>

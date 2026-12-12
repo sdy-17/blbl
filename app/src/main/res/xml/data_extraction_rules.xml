@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="blbl_account_sessions.xml" />
+        <exclude domain="sharedpref" path="blbl_cookie_store.xml" />
+        <exclude domain="sharedpref" path="blbl_prefs.xml" />
+        <exclude domain="sharedpref" path="blbl_search_history.xml" />
+        <exclude domain="sharedpref" path="blbl_playback_points.xml" />
+        <exclude domain="sharedpref" path="blbl_recommendation_filters.xml" />
+        <exclude domain="sharedpref" path="blbl_danmaku_filters.xml" />
+        <exclude domain="sharedpref" path="live_local_rooms.xml" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="exports" />
+        <exclude domain="external" path="exports" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="blbl_account_sessions.xml" />
+        <exclude domain="sharedpref" path="blbl_cookie_store.xml" />
+        <exclude domain="sharedpref" path="blbl_prefs.xml" />
+        <exclude domain="sharedpref" path="blbl_search_history.xml" />
+        <exclude domain="sharedpref" path="blbl_playback_points.xml" />
+        <exclude domain="sharedpref" path="blbl_recommendation_filters.xml" />
+        <exclude domain="sharedpref" path="blbl_danmaku_filters.xml" />
+        <exclude domain="sharedpref" path="live_local_rooms.xml" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="exports" />
+        <exclude domain="external" path="exports" />
+    </device-transfer>
+</data-extraction-rules>

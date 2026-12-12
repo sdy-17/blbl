@@ -5,14 +5,17 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.R
 import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.ui.FocusTreeUtils
+import blbl.cat3399.core.ui.replaceRows
+import blbl.cat3399.core.ui.stableRowId
 import blbl.cat3399.core.ui.cloneInUserScale
 import blbl.cat3399.core.ui.postIfAlive
-import blbl.cat3399.core.ui.postDelayedIfAlive
+import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.databinding.ItemUpSectionBinding
 import blbl.cat3399.feature.video.VideoCardAdapter
 import kotlin.math.roundToInt
@@ -38,6 +41,7 @@ class UpDetailSectionAdapter(
     private val onVideoClick: (section: UpDetailSection, card: VideoCard, index: Int) -> Unit,
     private val onRequestLoadMore: (section: UpDetailSection, requestedNextIndex: Int) -> Unit,
     private val onRequestMoveToTabs: (() -> Boolean)? = null,
+    private val actionLabel: (UpDetailSection) -> Int? = { null },
 ) : RecyclerView.Adapter<UpDetailSectionAdapter.Vh>() {
     private val items = ArrayList<UpDetailSection>()
     private var attachedRecyclerView: RecyclerView? = null
@@ -47,9 +51,7 @@ class UpDetailSectionAdapter(
     }
 
     fun replaceAll(list: List<UpDetailSection>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list, forceRebind = true) { it.stableId }
     }
 
     fun appendSections(list: List<UpDetailSection>) {
@@ -59,20 +61,32 @@ class UpDetailSectionAdapter(
         notifyItemRangeInserted(start, list.size)
     }
 
-    fun appendVideos(sectionStableId: String, videos: List<VideoCard>) {
+    fun appendVideos(updated: UpDetailSection, videos: List<VideoCard>) {
         if (videos.isEmpty()) return
-        val pos = items.indexOfFirst { it.stableId == sectionStableId }
+        val pos = items.indexOfFirst { it.stableId == updated.stableId }
         if (pos < 0) return
-        val old = items[pos]
-        val updated = old.copy(videos = old.videos + videos)
         items[pos] = updated
 
         val holder = attachedRecyclerView?.findViewHolderForAdapterPosition(pos) as? Vh
-        if (holder != null) {
+        if (holder?.isBoundTo(updated.stableId) == true) {
             holder.appendVideos(updatedSection = updated, newVideos = videos)
         } else {
             notifyItemChanged(pos)
         }
+    }
+
+    fun refreshAction(sectionStableId: String) {
+        val pos = items.indexOfFirst { it.stableId == sectionStableId }
+        if (pos < 0) return
+        val holder = attachedRecyclerView?.findViewHolderForAdapterPosition(pos) as? Vh
+        if (holder?.isBoundTo(sectionStableId) == true) holder.renderAction()
+        else notifyItemChanged(pos)
+    }
+
+    fun advanceIfStillFocused(sectionStableId: String, index: Int) {
+        val rv = attachedRecyclerView ?: return
+        val holder = rv.findFocus()?.let { rv.findContainingViewHolder(it) } as? Vh ?: return
+        if (holder.isBoundTo(sectionStableId) && holder.canAdvanceFrom(index - 1)) holder.requestVideoFocus(index)
     }
 
     fun requestVideoFocus(sectionStableId: String, index: Int): Boolean {
@@ -80,6 +94,7 @@ class UpDetailSectionAdapter(
         val pos = items.indexOfFirst { it.stableId == sectionStableId }
         if (pos < 0) return false
         val holder = rv.findViewHolderForAdapterPosition(pos) as? Vh ?: return false
+        if (!holder.isBoundTo(sectionStableId)) return false
         holder.requestVideoFocus(index)
         return true
     }
@@ -91,7 +106,7 @@ class UpDetailSectionAdapter(
         notifyItemRangeChanged(0, itemCount)
     }
 
-    override fun getItemId(position: Int): Long = items[position].stableId.hashCode().toLong()
+    override fun getItemId(position: Int): Long = items[position].stableId.stableRowId()
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
@@ -110,7 +125,7 @@ class UpDetailSectionAdapter(
                 parent,
                 false,
             )
-        return Vh(binding, onVideoClick, onRequestLoadMore, onRequestMoveToTabs)
+        return Vh(binding, onVideoClick, onRequestLoadMore, onRequestMoveToTabs, actionLabel)
     }
 
     override fun onBindViewHolder(holder: Vh, position: Int) = holder.bind(items[position])
@@ -122,9 +137,11 @@ class UpDetailSectionAdapter(
         private val onVideoClick: (section: UpDetailSection, card: VideoCard, index: Int) -> Unit,
         private val onRequestLoadMore: (section: UpDetailSection, requestedNextIndex: Int) -> Unit,
         private val onRequestMoveToTabs: (() -> Boolean)?,
+        private val actionLabel: (UpDetailSection) -> Int?,
     ) : RecyclerView.ViewHolder(binding.root) {
         private val videoAdapter: VideoCardAdapter
         private var boundSection: UpDetailSection? = null
+        private var firstNewVideo: Int? = null
 
         init {
             videoAdapter =
@@ -143,10 +160,47 @@ class UpDetailSectionAdapter(
             binding.recyclerVideos.itemAnimator = null
             binding.recyclerVideos.adapter = videoAdapter
 
+            binding.sectionMore.setOnClickListener {
+                val section = boundSection ?: return@setOnClickListener
+                firstNewVideo = videoAdapter.itemCount
+                onRequestLoadMore(section, if (it.isInTouchMode) -1 else videoAdapter.itemCount)
+            }
+            binding.recyclerVideos.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) firstNewVideo = null
+                }
+            })
             installHorizontalVideoFocusHandlers()
         }
 
+        fun isBoundTo(stableId: String) = boundSection?.stableId == stableId
+
+        fun canAdvanceFrom(position: Int): Boolean {
+            if (binding.sectionMore.hasFocus()) return true
+            val rv = binding.recyclerVideos
+            return rv.findFocus()?.let { rv.findContainingViewHolder(it)?.bindingAdapterPosition } == position
+        }
+
+        fun renderAction() {
+            val label = boundSection?.let(actionLabel)
+            val button = binding.sectionMore
+            val wasFocused = button.hasFocus()
+            val target = firstNewVideo?.takeIf { it in 0 until videoAdapter.itemCount }
+            if (label != R.string.local_search_busy) firstNewVideo = null
+            button.isVisible = label != null
+            if (label != null) {
+                button.setText(label)
+                button.isClickable = label != R.string.local_search_busy
+            } else if (wasFocused && !button.isInTouchMode && videoAdapter.itemCount > 0) {
+                requestVideoFocus(target ?: videoAdapter.itemCount - 1)
+            }
+            if (target != null && button.isInTouchMode && binding.recyclerVideos.isAttachedToWindow) {
+                (binding.recyclerVideos.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(target, 0)
+            }
+        }
+
         fun bind(section: UpDetailSection) {
+            val changed = !isBoundTo(section.stableId)
             boundSection = section
             val kindPrefix =
                 when (section.kind) {
@@ -161,6 +215,11 @@ class UpDetailSectionAdapter(
                 }
             binding.tvTitle.text = titleText
             videoAdapter.submit(section.videos)
+            if (changed) {
+                firstNewVideo = null
+                binding.recyclerVideos.scrollToPosition(0)
+            }
+            renderAction()
         }
 
         fun appendVideos(updatedSection: UpDetailSection, newVideos: List<VideoCard>) {
@@ -169,7 +228,19 @@ class UpDetailSectionAdapter(
         }
 
         fun requestVideoFocus(index: Int) {
-            requestVideoFocus(position = index, attempt = 0)
+            val id = boundSection?.stableId ?: return
+            val recycler = binding.recyclerVideos
+            val origin = recycler.rootView.findFocus()
+            val alive = {
+                isBoundTo(id) && bindingAdapterPosition != RecyclerView.NO_POSITION &&
+                    recycler.isAttachedToWindow && !recycler.isInTouchMode &&
+                    (recycler.rootView.findFocus() == null || recycler.rootView.findFocus() === origin)
+            }
+            recycler.postIfAlive(isAlive = alive) {
+                recycler.requestFocusAdapterPositionReliable(
+                    position = index, smoothScroll = false, isAlive = alive, onFocused = {},
+                )
+            }
         }
 
         private fun installHorizontalVideoFocusHandlers() {
@@ -207,9 +278,7 @@ class UpDetailSectionAdapter(
                                         val dx = (itemView.width * 0.8f).roundToInt().coerceAtLeast(1)
                                         recycler.scrollBy(dx, 0)
                                     }
-                                    recycler.postIfAlive(isAlive = { bindingAdapterPosition != RecyclerView.NO_POSITION }) {
-                                        requestVideoFocus(position = pos + 1, attempt = 0)
-                                    }
+                                    requestVideoFocus(pos + 1)
                                     true
                                 }
 
@@ -228,9 +297,7 @@ class UpDetailSectionAdapter(
                                         val dx = (itemView.width * 0.8f).roundToInt().coerceAtLeast(1)
                                         recycler.scrollBy(-dx, 0)
                                     }
-                                    recycler.postIfAlive(isAlive = { bindingAdapterPosition != RecyclerView.NO_POSITION }) {
-                                        requestVideoFocus(position = pos - 1, attempt = 0)
-                                    }
+                                    requestVideoFocus(pos - 1)
                                     true
                                 }
 
@@ -257,19 +324,6 @@ class UpDetailSectionAdapter(
                     }
                 },
             )
-        }
-
-        private fun requestVideoFocus(position: Int, attempt: Int) {
-            val recycler = binding.recyclerVideos
-            val isUiAlive = { bindingAdapterPosition != RecyclerView.NO_POSITION && recycler.isAttachedToWindow }
-            recycler.postIfAlive(isAlive = isUiAlive) {
-                val v = recycler.findViewHolderForAdapterPosition(position)?.itemView
-                if (v?.requestFocus() == true) return@postIfAlive
-
-                if (attempt >= 30) return@postIfAlive
-                recycler.scrollToPosition(position)
-                recycler.postDelayedIfAlive(delayMillis = 16, isAlive = isUiAlive) { requestVideoFocus(position = position, attempt = attempt + 1) }
-            }
         }
     }
 }

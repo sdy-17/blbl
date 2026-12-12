@@ -88,6 +88,7 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
                 }
         }
 
+        adapter.onSave = { room -> confirmSavingLiveRoom(room, adapter) }
         binding.recycler.adapter = adapter
         binding.recycler.setHasFixedSize(true)
         binding.recycler.layoutManager = GridLayoutManager(requireContext(), spanCountForWidth())
@@ -148,6 +149,7 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
                 config =
                     DpadGridController.Config(
                         isEnabled = { _binding != null && isResumed },
+                        enableCenterLongPressToLongClick = true,
                     ),
             ).also { it.install() }
         viewportFillMonitor?.release()
@@ -164,8 +166,13 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
         binding.swipeRefresh.setOnRefreshListener { resetAndLoad(fromUserRefresh = true) }
     }
 
+    internal fun updateSavedBadges(ids: Set<Long>) {
+        if (::adapter.isInitialized) adapter.updateSaved(ids)
+    }
+
     override fun onResume() {
         super.onResume()
+        updateSavedBadges(LiveRoomStore.from(requireContext()).read().ids)
         updateRecyclerSpanCountIfNeeded(force = true)
         viewportFillMonitor?.scheduleCheck()
         maybeTriggerInitialLoad()
@@ -304,6 +311,8 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
                 )
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (paging.snapshot().generation != startGen) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
                 AppLog.e("LiveGrid", "load failed src=$source page=$startPage", t)
                 context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {
@@ -587,6 +596,7 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
         viewportFillMonitor?.release()
         viewportFillMonitor = null
         lastSpanCountContentWidthPx = -1
+        binding.recycler.adapter = null
         _binding = null
         super.onDestroyView()
     }

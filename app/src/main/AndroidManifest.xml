@@ -31,6 +31,8 @@
     <application
         android:name=".BlblApp"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:banner="@drawable/tv_banner"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -42,11 +44,13 @@
 
         <activity
             android:name=".feature.player.PlayerActivity"
+            android:theme="@style/Theme.Blbl.Player.Fixed"
             android:configChanges="keyboardHidden|orientation|screenSize"
             android:screenOrientation="sensorLandscape" />
 
         <activity
             android:name=".feature.live.LivePlayerActivity"
+            android:theme="@style/Theme.Blbl.Player.Fixed"
             android:configChanges="keyboardHidden|orientation|screenSize"
             android:screenOrientation="sensorLandscape" />
 

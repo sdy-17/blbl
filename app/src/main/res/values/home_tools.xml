@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_duration">时长 · %1$s  ▾</string>
+    <string name="feed_duration_choose">按视频时长筛选</string>
+    <string-array name="feed_durations">
+        <item>全部</item>
+        <item>不足 5 分钟</item>
+        <item>5 到 20 分钟</item>
+        <item>20 到 60 分钟</item>
+        <item>1 小时及以上</item>
+    </string-array>
+    <string name="feed_new_batch">换一批</string>
+    <string name="feed_refresh">刷新</string>
+    <string name="feed_random">随机挑一条</string>
+    <string name="feed_pick">选片</string>
+    <string name="feed_done">完成选片</string>
+    <string name="feed_play">播放片单 · %1$d</string>
+    <string name="feed_manage">管理片单</string>
+    <string name="feed_pick_summary">本页片单 · %1$d 条</string>
+    <string name="feed_pick_play_hint">选中标题即可从该视频开始播放，向右调整顺序或移除</string>
+    <string name="feed_pick_title">%1$d. %2$s</string>
+    <string name="feed_pick_play_label">从第 %1$d 条开始播放，%2$s，%3$s</string>
+    <string name="feed_pick_unknown">时长未知</string>
+    <string name="feed_pick_first">置顶</string>
+    <string name="feed_pick_up">上移</string>
+    <string name="feed_pick_down">下移</string>
+    <string name="feed_pick_remove">移除</string>
+    <string name="feed_pick_remove_confirm">从本页片单移除「%1$s」？</string>
+    <string name="feed_clear">清空片单</string>
+    <string name="feed_clear_confirm">移除本页已选的 %1$d 条视频？</string>
+    <string name="feed_count">共 %1$d 条</string>
+    <string name="feed_hint">确认选片或取消，返回键结束选片</string>
+    <string name="feed_pick_sum">片单时长 %1$s</string>
+    <string name="feed_pick_count">已选 %1$d 条</string>
+    <string name="feed_pick_full">本页最多选 %1$d 条</string>
+    <string name="feed_cannot_pick">这条内容暂时无法加入片单</string>
+    <string name="feed_number">片单第 %1$d 条</string>
+    <string name="feed_loading">正在加载视频</string>
+    <string name="feed_empty">暂时没有视频，按确认刷新</string>
+    <string name="feed_empty_duration">没有匹配时长的视频，按确认清除筛选</string>
+    <string name="feed_retry">加载失败，按确认重试</string>
+    <string name="feed_retry_refresh">刷新失败，保留了原列表，按确认重试</string>
+    <style name="FeedButton" parent="LibraryControl">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">8dp</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <style name="HomePickAction" parent="FeedButton">
+        <item name="android:layout_marginStart">4dp</item>
+        <item name="android:layout_marginEnd">0dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:background">?attr/blblFocusBgRound</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+</resources>

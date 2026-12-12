@@ -76,13 +76,14 @@ class PagedGridStateMachine<K>(
         resetTo(initialKey)
     }
 
-    fun resetTo(nextKey: K) {
+    /** Invalidate in-flight work and restore the cursor belonging to the rows still on screen. */
+    fun resetTo(nextKey: K, endReached: Boolean = false) {
         synchronized(lock) {
             state =
                 State(
                     nextKey = nextKey,
                     isLoading = false,
-                    endReached = false,
+                    endReached = endReached,
                     generation = state.generation + 1,
                 )
         }

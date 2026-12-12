@@ -2,8 +2,7 @@
 <androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="?attr/blblPageBackdrop">
+    android:layout_height="match_parent">
 
     <com.google.android.material.appbar.AppBarLayout
         android:id="@+id/app_bar"
@@ -33,7 +32,7 @@
                 android:layout_height="72dp"
                 android:layout_marginStart="12dp"
                 android:layout_marginTop="12dp"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@null"
                 android:src="@android:drawable/sym_def_app_icon"
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toTopOf="parent"
@@ -48,7 +47,7 @@
                 android:layout_marginEnd="12dp"
                 android:layout_marginTop="4dp"
                 android:stateListAnimator="@animator/blbl_focus_scale"
-                android:text="关注"
+                android:text="@string/player_up_quick_follow"
                 android:textAllCaps="false"
                 app:cornerRadius="20dp"
                 app:strokeColor="?attr/blblFocusStrokeColor"
@@ -118,7 +117,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="-"
+                        android:text="@string/stat_placeholder"
                         android:textColor="?attr/blblOnPageBackdrop"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -147,7 +146,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="-"
+                        android:text="@string/stat_placeholder"
                         android:textColor="?attr/blblOnPageBackdrop"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -175,7 +174,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="-"
+                        android:text="@string/stat_placeholder"
                         android:textColor="?attr/blblOnPageBackdrop"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -208,7 +207,7 @@
                     android:layout_marginStart="12dp"
                     android:layout_marginTop="10dp"
                     android:background="?attr/blblFocusBgRound"
-                    android:contentDescription="@string/search_backspace"
+                    android:contentDescription="@string/action_back"
                     android:focusable="true"
                     android:padding="@dimen/sidebar_settings_padding"
                     android:scaleType="fitCenter"
@@ -230,6 +229,27 @@
             android:focusable="false"
             app:tabPaddingBottom="0dp"
             app:tabPaddingTop="2dp" />
+
+        <include
+            android:id="@+id/archive_search"
+            layout="@layout/view_local_list_search"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp" />
+
+        <TextView
+            android:id="@+id/section_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:minHeight="44dp"
+            android:gravity="center"
+            android:background="?attr/blblFocusBgRound"
+            android:textSize="15sp"
+            android:textColor="?attr/blblOnPageBackdrop"
+            android:visibility="gone" />
     </com.google.android.material.appbar.AppBarLayout>
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout

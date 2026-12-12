@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.R
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.ui.ThemeColor
+import blbl.cat3399.core.ui.replaceRows
 import blbl.cat3399.databinding.ItemSidebarNavBinding
 
 class SidebarNavAdapter(
@@ -24,17 +25,20 @@ class SidebarNavAdapter(
     private var selectedId: Int = ID_HOME
     private var showLabelsAlways: Boolean = false
 
+    init { setHasStableIds(true) }
+
+    override fun getItemId(position: Int) = items[position].id.toLong()
+
     fun submit(list: List<NavItem>, selectedId: Int) {
-        items.clear()
-        items.addAll(list)
+        val selectionChanged = this.selectedId != selectedId
         this.selectedId = selectedId
-        notifyDataSetChanged()
+        replaceRows(items, list, forceRebind = selectionChanged) { it.id }
     }
 
     fun setShowLabelsAlways(enabled: Boolean) {
         if (showLabelsAlways == enabled) return
         showLabelsAlways = enabled
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     fun select(id: Int, trigger: Boolean) {
@@ -94,8 +98,11 @@ class SidebarNavAdapter(
             onClick: () -> Unit,
         ) {
             binding.ivIcon.setImageResource(item.iconRes)
+            binding.root.contentDescription = item.title
             binding.tvLabel.text = item.title
-            binding.tvLabel.visibility = if (showLabelsAlways || selected) View.VISIBLE else View.GONE
+            val showText = showLabelsAlways || selected
+            binding.tvLabel.visibility = if (showText) View.VISIBLE else View.GONE
+            binding.selectionMarker.visibility = if (selected) View.VISIBLE else View.GONE
             val ctx = binding.root.context
             binding.card.setCardBackgroundColor(
                 if (selected) ThemeColor.resolve(ctx, R.attr.blblAccentContainer, R.color.blbl_surface) else 0x00000000,

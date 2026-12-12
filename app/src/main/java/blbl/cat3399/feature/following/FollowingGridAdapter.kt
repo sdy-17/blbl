@@ -1,5 +1,6 @@
 package blbl.cat3399.feature.following
 
+import blbl.cat3399.core.ui.replaceRows
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.view.isVisible
@@ -25,9 +26,7 @@ class FollowingGridAdapter(
     }
 
     fun submit(list: List<Following>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { it.mid }
     }
 
     fun append(list: List<Following>) {
@@ -49,6 +48,11 @@ class FollowingGridAdapter(
         return Vh(binding)
     }
 
+    override fun onViewRecycled(holder: Vh) {
+        holder.releaseImage()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: Vh, position: Int) {
         holder.bind(items[position], onClick)
     }
@@ -56,6 +60,8 @@ class FollowingGridAdapter(
     override fun getItemCount(): Int = items.size
 
     class Vh(private val binding: ItemFollowingGridBinding) : RecyclerView.ViewHolder(binding.root) {
+        fun releaseImage() = ImageLoader.loadInto(binding.ivAvatar, null)
+
         fun bind(item: Following, onClick: (Following) -> Unit) {
             binding.tvName.text = item.name
             binding.tvSign.text = item.sign.orEmpty()

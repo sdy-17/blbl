@@ -61,14 +61,17 @@ private suspend fun <Cursor> loadFreshVideoCardPlaylistPage(
     fetchPage: suspend (cursor: Cursor) -> VideoCardPlaylistPage<Cursor>,
 ): PlayerPlaylistAppendPage<Cursor> {
     var currentCursor = cursor
+    val visited = HashSet<Cursor>()
     while (true) {
+        visited.add(currentCursor)
         val page = fetchPage(currentCursor)
         val visibleCards = VideoCardVisibilityFilter.filterVisibleFresh(page.cards, loadedStableKeys)
-        if (visibleCards.isNotEmpty() || !page.canAdvance) {
+        val hasMore = page.hasMore && page.canAdvance && page.nextCursor !in visited
+        if (visibleCards.isNotEmpty() || !hasMore || visited.size >= 3) {
             return PlayerPlaylistAppendPage(
                 cards = visibleCards,
                 nextCursor = page.nextCursor,
-                hasMore = page.hasMore,
+                hasMore = hasMore && visibleCards.isNotEmpty(),
             )
         }
         currentCursor = page.nextCursor
@@ -229,22 +232,36 @@ private fun statCount(stat: VideoDetailStat, key: String): Long? =
         else -> null
     }
 
-internal fun pickPlaylistIndexForCurrentMedia(list: List<PlayerPlaylistItem>, bvid: String, aid: Long?, cid: Long?): Int {
-    val safeBvid = bvid.trim()
-    if (cid != null && cid > 0) {
-        val byCid = list.indexOfFirst { it.cid == cid }
+internal fun pickPlaylistIndexForCurrentMedia(
+    list: List<PlayerPlaylistItem>,
+    bvid: String,
+    aid: Long?,
+    cid: Long?,
+    epId: Long? = null,
+): Int {
+    val episode = epId?.takeIf { it > 0 }
+    val part = cid?.takeIf { it > 0 }
+    if (episode != null) {
+        val byEpisode = list.indexOfFirst { it.epId == episode }
+        if (byEpisode >= 0) return byEpisode
+    }
+    fun PlayerPlaylistItem.acceptsEpisode() = episode == null || (this.epId ?: 0L) <= 0L || this.epId == episode
+    if (part != null) {
+        val byCid = list.indexOfFirst { it.cid == part && it.acceptsEpisode() }
         if (byCid >= 0) return byCid
     }
+    // A page-level card may omit cid. A different known cid is a different part.
+    fun PlayerPlaylistItem.canMatchArchive() = acceptsEpisode() && (part == null || (this.cid ?: 0L) <= 0L)
     if (aid != null && aid > 0) {
-        val byAid = list.indexOfFirst { it.aid == aid }
+        val byAid = list.indexOfFirst { it.aid == aid && it.canMatchArchive() }
         if (byAid >= 0) return byAid
     }
-    if (safeBvid.isNotBlank()) {
-        val byBvid = list.indexOfFirst { it.bvid == safeBvid }
-        if (byBvid >= 0) return byBvid
-    }
-    return -1
+    val safeBvid = bvid.trim()
+    return if (safeBvid.isEmpty()) -1 else list.indexOfFirst { it.bvid == safeBvid && it.canMatchArchive() }
 }
+
+internal fun PlayerActivity.playingIndexIn(items: List<PlayerPlaylistItem>): Int =
+    pickPlaylistIndexForCurrentMedia(items, currentBvid, currentAid, currentCid, currentEpId)
 
 internal fun isMultiPagePlaylist(list: List<PlayerPlaylistItem>, currentBvid: String): Boolean {
     if (list.size < 2) return false
@@ -267,6 +284,7 @@ internal object PlayerPlaylistStore {
     private val store = ConcurrentHashMap<String, PlayerPlaylist>()
     private val order = ArrayDeque<String>()
     private val lock = Any()
+    private val owners = mutableMapOf<String, Int>()
 
     fun put(
         items: List<PlayerPlaylistItem>,
@@ -326,8 +344,8 @@ internal object PlayerPlaylistStore {
                 index = safeIndex,
                 continuation = continuation,
             )
-        store[token] = playlist
         synchronized(lock) {
+            store[token] = playlist
             order.addLast(token)
             trimLocked()
         }
@@ -338,9 +356,11 @@ internal object PlayerPlaylistStore {
         return token
     }
 
-    fun get(token: String): PlayerPlaylist? {
-        if (token.isBlank()) return null
-        return store[token]
+    /** Detail and nested players can use the same token at the same time. */
+    fun acquire(token: String): PlayerPlaylist? = synchronized(lock) {
+        val playlist = store[token] ?: return null
+        owners[token] = (owners[token] ?: 0) + 1
+        playlist
     }
 
     fun updateIndex(token: String, index: Int) {
@@ -363,17 +383,26 @@ internal object PlayerPlaylistStore {
         p.index = p.index.coerceIn(0, (p.items.size - 1).coerceAtLeast(0))
     }
 
-    fun remove(token: String) {
-        if (token.isBlank()) return
-        store.remove(token)
+    fun release(token: String, transferring: Boolean) {
         synchronized(lock) {
-            order.remove(token)
+            val count = owners[token] ?: return
+            if (count > 1) {
+                owners[token] = count - 1
+                return
+            }
+            owners.remove(token)
+            if (!transferring) {
+                store.remove(token)
+                order.remove(token)
+            }
         }
     }
 
     private fun trimLocked() {
         while (order.size > MAX_PLAYLISTS) {
-            val oldest = order.removeFirstOrNull() ?: break
+            val oldest = order.firstOrNull { it != order.last() && it !in owners } ?: order.first()
+            order.remove(oldest)
+            owners.remove(oldest)
             store.remove(oldest)
         }
     }

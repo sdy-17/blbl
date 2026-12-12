@@ -27,25 +27,27 @@ internal class SearchAdapters(
     val suggestAdapter: SearchSuggestAdapter =
         SearchSuggestAdapter(
             onClick = { keyword -> fragment.onSearchKeywordClicked(keyword) },
-            onHistoryLongClick = { item, position ->
-                fragment.removeSearchHistoryAndRestoreFocus(item.keyword, position)
-                true
-            },
+            onRetry = { fragment.retrySearchWords(hot = false) },
+            onWordLongClick = fragment::editSearchWord,
         )
 
     val hotAdapter: SearchHotAdapter =
-        SearchHotAdapter { keyword ->
-            fragment.onSearchKeywordClicked(keyword)
-        }
+        SearchHotAdapter(
+            onClick = { keyword -> fragment.onSearchKeywordClicked(keyword) },
+            onRetry = { fragment.retrySearchWords(hot = true) },
+            onWordLongClick = fragment::editSearchWord,
+        )
 
     val videoAdapter: VideoCardAdapter
 
-    val mediaAdapter: BangumiFollowAdapter =
+    private fun seasonAdapter(isDrama: Boolean) =
         BangumiFollowAdapter { position, season ->
             state.pendingRestoreMediaPos = position
-            val isDrama = state.tabForIndex(state.currentTabIndex) == SearchTab.Media
             fragment.openBangumiDetail(season = season, isDrama = isDrama)
         }
+
+    val bangumiAdapter = seasonAdapter(isDrama = false)
+    val mediaAdapter = seasonAdapter(isDrama = true)
 
     val liveAdapter: LiveRoomAdapter =
         LiveRoomAdapter { _, room ->

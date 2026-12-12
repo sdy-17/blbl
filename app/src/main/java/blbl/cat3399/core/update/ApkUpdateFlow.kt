@@ -1,5 +1,10 @@
 package blbl.cat3399.core.update
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -8,6 +13,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import blbl.cat3399.BuildConfig
 import blbl.cat3399.R
 import blbl.cat3399.core.log.AppLog
@@ -18,11 +24,15 @@ import blbl.cat3399.core.ui.popup.PopupAction
 import blbl.cat3399.core.ui.popup.PopupActionRole
 import blbl.cat3399.core.ui.popup.PopupHandle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 object ApkUpdateFlow {
     private var activeJob: Job? = null
+    private val changelogLink = Regex("""(?i)(?:https?://|www\.)[^\s)）<>]+""")
 
     fun showUpdatePrompt(
         activity: ComponentActivity,
@@ -31,163 +41,166 @@ object ApkUpdateFlow {
         onDismiss: (() -> Unit)? = null,
         onUpdate: (ApkUpdater.RemoteUpdate) -> Unit,
     ): PopupHandle? {
-        val versions = update.versions.ifEmpty { listOf(update) }
-        var selectedIndex = 0
-        var selectedUpdate = versions[selectedIndex]
-        var titleView: TextView? = null
-        var changelogView: TextView? = null
-
-        fun renderSelectedVersion() {
-            selectedUpdate = versions[selectedIndex]
-            val titlePrefix = if (selectedIndex == 0) "发现新版本" else "版本"
-            titleView?.text = "$titlePrefix ${selectedUpdate.versionName}"
-            changelogView?.text = selectedUpdate.displayChangelog
-        }
-
+        if (!ApkUpdater.enabled || !ApkUpdater.hasUpdateKey || !ApkUpdater.isRemoteNewer(update)) return null
+        val skipLabel = activity.getString(R.string.update_skip, update.versionName.removePrefix("v").removePrefix("V"))
         return AppPopup.custom(
             context = activity,
-            title = "发现新版本 ${update.versionName}",
+            title = activity.getString(R.string.update_new_version, update.versionName) + " · " + update.sizeText,
             cancelable = true,
-            actions =
-                listOf(
-                    PopupAction(role = PopupActionRole.NEGATIVE, text = "稍后"),
-                    PopupAction(role = PopupActionRole.NEUTRAL, text = "忽略 v${update.versionName.removePrefix("v").removePrefix("V")}") {
-                        BiliClient.prefs.autoUpdateIgnoredVersionName = update.versionName
-                        onSkipVersion?.invoke()
-                    },
-                    PopupAction(role = PopupActionRole.NEUTRAL, text = "上一版", dismissOnClick = false) {
-                        if (selectedIndex >= versions.lastIndex) {
-                            AppToast.show(activity, "已经是最早版本")
-                        } else {
-                            selectedIndex++
-                            renderSelectedVersion()
-                        }
-                    },
-                    PopupAction(role = PopupActionRole.NEUTRAL, text = "下一版", dismissOnClick = false) {
-                        if (selectedIndex <= 0) {
-                            AppToast.show(activity, "已经是最新版本")
-                        } else {
-                            selectedIndex--
-                            renderSelectedVersion()
-                        }
-                    },
-                    PopupAction(role = PopupActionRole.POSITIVE, text = "安装所选版本") {
-                        onUpdate(selectedUpdate)
-                    },
-                ),
-            preferredActionRole = PopupActionRole.POSITIVE,
-            onModalAttached = { modalRoot ->
-                titleView = modalRoot.findViewById(R.id.tv_title)
-                renderSelectedVersion()
-            },
+            actions = listOf(
+                PopupAction(role = PopupActionRole.NEGATIVE, text = activity.getString(R.string.update_defer)),
+                PopupAction(role = PopupActionRole.NEUTRAL, text = skipLabel) {
+                    BiliClient.prefs.autoUpdateIgnoredVersionName = update.versionCode.toString()
+                    onSkipVersion?.invoke()
+                },
+                PopupAction(role = PopupActionRole.POSITIVE, text = activity.getString(R.string.update_install_selected)) {
+                    onUpdate(update)
+                },
+            ),
+            preferredActionRole = PopupActionRole.NEGATIVE,
             onDismiss = onDismiss,
         ) { dialogContext ->
-            val scroll =
-                ScrollView(dialogContext).apply {
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                }
-            val tv =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_message, scroll, false) as TextView
+            val scroll = ScrollView(dialogContext).apply {
+                isFocusable = true
+                isVerticalScrollBarEnabled = true
+                isFocusableInTouchMode = false
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            }
+            val tv = LayoutInflater.from(dialogContext)
+                .inflate(R.layout.view_popup_message, scroll, false) as TextView
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            tv.setLineSpacing(2f, 1.05f)
-            changelogView = tv
-            tv.text = selectedUpdate.displayChangelog
+            tv.setLineSpacing(0f, 1.15f)
+            tv.text = changelogLink.replace(update.displayChangelog) { activity.getString(R.string.update_link_placeholder) }
             scroll.addView(tv)
             scroll
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun showInstallPermissionHelp(activity: ComponentActivity) {
+        AppPopup.confirm(
+            context = activity,
+            title = activity.getString(R.string.update_permission_title),
+            message = activity.getString(R.string.update_permission_hint),
+            positiveText = activity.getString(R.string.update_permission_settings),
+            negativeText = activity.getString(R.string.update_defer),
+            preferCancel = true,
+            onPositive = {
+                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
+                try {
+                    activity.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    AppToast.showLong(activity, activity.getString(R.string.update_access_denied))
+                } catch (_: SecurityException) {
+                    AppToast.showLong(activity, activity.getString(R.string.update_access_denied))
+                }
+            },
+        )
+    }
+
+    /** Called only from the positive action of the version prompt. */
     fun startDownloadAndInstall(
         activity: ComponentActivity,
-        latestVersionHint: String? = null,
-        apkUrl: String? = null,
-        onResolved: ((latestVersion: String, isNewer: Boolean) -> Unit)? = null,
+        update: ApkUpdater.RemoteUpdate,
+        onInvalidUpdate: () -> Unit = {},
     ): Job? {
+        if (!ApkUpdater.enabled) return null
+        if (!ApkUpdater.hasUpdateKey) {
+            AppToast.show(activity, activity.getString(R.string.update_key_invalid))
+            return null
+        }
+        if (!ApkUpdater.isRemoteNewer(update)) {
+            AppToast.show(activity, activity.getString(R.string.update_current, BuildConfig.VERSION_NAME))
+            return null
+        }
         if (activeJob?.isActive == true) {
-            AppToast.show(activity, "正在下载更新…")
+            AppToast.show(activity, activity.getString(R.string.update_busy))
             return null
         }
 
         val now = System.currentTimeMillis()
         val cooldownLeftMs = ApkUpdater.cooldownLeftMs(now)
         if (cooldownLeftMs > 0) {
-            AppToast.show(activity, "操作太频繁，请稍后再试（${(cooldownLeftMs / 1000).coerceAtLeast(1)}s）")
+            AppToast.show(activity, activity.getString(R.string.update_wait, (cooldownLeftMs + 999L) / 1000L))
             return null
         }
 
-        val popup =
-            AppPopup.progress(
-                context = activity,
-                title = "下载更新",
-                status = "检查更新…",
-                negativeText = "取消",
-                cancelable = false,
-                onNegative = { activeJob?.cancel() },
-            )
+        val popup = AppPopup.progress(
+            context = activity,
+            title = activity.getString(R.string.update_download),
+            status = activity.getString(R.string.update_preparing, update.versionName),
+            negativeText = activity.getString(R.string.action_cancel),
+            cancelable = false,
+            onNegative = { activeJob?.cancel() },
+        ) ?: return null
 
-        val job =
-            activity.lifecycleScope.launch {
-                try {
-                    val currentVersion = BuildConfig.VERSION_NAME
-                    val latestVersion = latestVersionHint ?: ApkUpdater.fetchLatestUpdate().versionName
-                    val isNewer = ApkUpdater.isRemoteNewer(latestVersion, currentVersion)
-                    onResolved?.invoke(latestVersion, isNewer)
-                    if (!isNewer && apkUrl == null) {
-                        popup?.dismiss()
-                        AppToast.show(activity, "已是最新版（当前：$currentVersion）")
-                        return@launch
-                    }
-
-                    popup?.updateStatus("准备下载…（版本：$latestVersion）")
-                    popup?.updateProgress(null)
-
-                    ApkUpdater.markStarted(now)
-                    val apkFile =
-                        ApkUpdater.downloadApkToCache(
-                            context = activity,
-                            url = apkUrl ?: latestVersionHint?.let(ApkUpdater::apkUrlFor) ?: ApkUpdater.TEST_APK_URL,
-                        ) { dlState ->
-                            when (dlState) {
-                                ApkUpdater.Progress.Connecting -> {
-                                    popup?.updateProgress(null)
-                                    popup?.updateStatus("连接中…")
-                                }
-
-                                is ApkUpdater.Progress.Downloading -> {
-                                    val pct = dlState.percent
-                                    if (pct != null) {
-                                        popup?.updateProgress(pct.coerceIn(0, 100))
-                                        popup?.updateStatus("下载中… ${pct.coerceIn(0, 100)}% ${dlState.hint}")
-                                    } else {
-                                        popup?.updateProgress(null)
-                                        popup?.updateStatus("下载中… ${dlState.hint}")
-                                    }
-                                }
+        val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                ApkUpdater.markStarted(now)
+                val apk = ApkUpdater.downloadApkToCache(activity, update) { state ->
+                    // Download callbacks run on the transport worker. Never update controls there.
+                    launch(Dispatchers.Main.immediate) progress@{
+                        if (!popup.isShowing) return@progress
+                        when (state) {
+                            ApkUpdater.Progress.Verifying -> {
+                                popup.updateProgress(null)
+                                popup.updateStatus(activity.getString(R.string.update_verifying))
+                            }
+                            ApkUpdater.Progress.Connecting -> {
+                                popup.updateProgress(null)
+                                popup.updateStatus(activity.getString(R.string.update_connecting))
+                            }
+                            is ApkUpdater.Progress.Downloading -> {
+                                val percent = state.percent
+                                popup.updateProgress(percent)
+                                val message = if (percent != null) {
+                                    activity.getString(R.string.update_progress, percent, state.hint)
+                                } else activity.getString(R.string.update_progress_unknown, state.hint)
+                                popup.updateStatus(message)
                             }
                         }
-
-                    popup?.updateStatus("准备安装…")
-                    popup?.updateProgress(null)
-                    popup?.dismiss()
-                    ApkUpdater.installApk(activity, apkFile)
-                } catch (_: CancellationException) {
-                    popup?.dismiss()
-                    AppToast.show(activity, "已取消更新")
-                } catch (t: Throwable) {
-                    AppLog.w("Update", "update failed: ${t.message}", t)
-                    popup?.dismiss()
-                    AppToast.showLong(activity, "更新失败：${t.message ?: "未知错误"}")
-                } finally {
-                    if (activeJob === this.coroutineContext[Job]) {
-                        activeJob = null
                     }
                 }
+                activity.lifecycle.withResumed {
+                    popup.updateStatus(activity.getString(R.string.update_installing))
+                    popup.dismiss()
+                    try {
+                        ApkUpdater.installApk(activity, apk)
+                    } catch (denied: SecurityException) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity.packageManager.canRequestPackageInstalls()) {
+                            throw denied
+                        }
+                        showInstallPermissionHelp(activity)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    AppToast.show(activity, activity.getString(R.string.update_cancelled))
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                if (!isActive) return@launch
+                AppLog.w("Update", "update failed error=${error.javaClass.simpleName}")
+                if (error is ApkUpdater.UnverifiedUpdateException || error is ApkUpdater.NoPublishedReleaseException) {
+                    onInvalidUpdate()
+                }
+                val message = when (error) {
+                    is ApkUpdater.NoPublishedReleaseException -> R.string.update_not_published
+                    is ApkUpdater.InvalidUpdateKeyException -> R.string.update_key_invalid
+                    is ApkUpdater.UnverifiedUpdateException -> R.string.update_unverified
+                    is ActivityNotFoundException -> R.string.update_installer_missing
+                    is SecurityException -> R.string.update_access_denied
+                    else -> R.string.update_failed
+                }
+                AppToast.showLong(activity, activity.getString(message))
+            } finally {
+                if (popup.isShowing) popup.dismiss()
+                if (activeJob === coroutineContext[Job]) activeJob = null
             }
+        }
         activeJob = job
+        job.start()
         return job
     }
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="follow_search_title">按片名搜索 · 已加载 %1$d 部</string>
+    <string name="follow_search_hint">输入片名，多个词用空格分隔</string>
+    <string name="follow_search_reset">没有匹配的作品，按确认清空筛选</string>
+    <string name="follow_filter_title">按追看状态筛选</string>
+    <string name="follow_filter_fmt">%1$s  ▾</string>
+    <string-array name="follow_status">
+        <item>全部</item>
+        <item>有观看记录</item>
+        <item>无观看记录</item>
+        <item>有新集未看</item>
+        <item>连载中</item>
+        <item>已完结</item>
+    </string-array>
+    <string name="follow_empty">暂无%1$s，按确认刷新</string>
+    <string name="follow_more">继续查找更多作品</string>
+    <string name="follow_refresh_failed">刷新失败，已保留原列表</string>
+</resources>

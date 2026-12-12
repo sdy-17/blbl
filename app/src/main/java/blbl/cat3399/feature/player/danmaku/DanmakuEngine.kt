@@ -11,9 +11,7 @@ import androidx.appcompat.content.res.AppCompatResources
 import blbl.cat3399.BlblApp
 import blbl.cat3399.R
 import blbl.cat3399.core.emote.EmoteBitmapLoader
-import blbl.cat3399.core.emote.ReplyEmotePanelRepository
 import blbl.cat3399.core.model.Danmaku
-import blbl.cat3399.core.model.isHighLiked
 import blbl.cat3399.feature.player.danmaku.model.DanmakuCacheState
 import blbl.cat3399.feature.player.danmaku.model.DanmakuItem
 import blbl.cat3399.feature.player.danmaku.model.DanmakuInlineSegment
@@ -80,7 +78,8 @@ internal class DanmakuEngine(
     private val density: Float = displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
     // ---- Data ----
     private val actionStateLock = Any()
-    private var items: MutableList<DanmakuItem> = mutableListOf()
+    // Indexed access for VOD seeks and constant-time eviction for long-running live rooms.
+    private var items = ArrayDeque<DanmakuItem>()
     private var index: Int = 0
     private val active: ArrayList<DanmakuItem> = ArrayList(64)
     private val pending: ArrayDeque<PendingSpawn> = ArrayDeque()
@@ -115,7 +114,6 @@ internal class DanmakuEngine(
     @Volatile private var cacheStyleGeneration: Int = 0
     @Volatile private var measureGeneration: Int = 0
     @Volatile private var debugPendingCount: Int = 0
-    @Volatile private var debugNextAtMs: Int? = null
 
     @Volatile private var lastDrawCachedCount: Int = 0
     @Volatile private var lastDrawFallbackCount: Int = 0
@@ -138,6 +136,8 @@ internal class DanmakuEngine(
     // ---- Layout state (action thread only) ----
     private val actionFontMetrics = Paint.FontMetrics()
     private val actionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private var geometryDirty = true
+    private var rollingDurationMs = computeRollingDurationMs(config.speedLevel)
     private var configuredLaneCount: Int = 0
     private var configuredLaneHeightPx: Float = 0f
     private var configuredTopInsetPx: Int = 0
@@ -147,6 +147,7 @@ internal class DanmakuEngine(
     private var laneLastTop: Array<DanmakuItem?> = emptyArray()
     private var laneLastBottom: Array<DanmakuItem?> = emptyArray()
     private var cacheProbeCursor: Int = 0
+    private var cacheStyle: CacheStyle? = null
 
     // ---- Draw (main thread only) ----
     private val drawFontMetrics = Paint.FontMetrics()
@@ -181,12 +182,16 @@ internal class DanmakuEngine(
         viewportHeight = height.coerceAtLeast(0)
         viewportTopInsetPx = topInsetPx.coerceAtLeast(0)
         viewportBottomInsetPx = bottomInsetPx.coerceAtLeast(0)
+        geometryDirty = true
         rebuildRequested = true
     }
 
     override fun updateConfig(newConfig: DanmakuConfig) {
         synchronized(actionStateLock) {
+            val previous = config
             config = newConfig
+            geometryDirty = true
+            rollingDurationMs = computeRollingDurationMs(newConfig.speedLevel)
             val tsPx = sp(newConfig.textSizeSp).coerceAtLeast(1f)
             val newStrokeWidthPx = newConfig.strokeWidthPx.coerceAtLeast(0).toFloat()
             val newTypeface = newConfig.fontWeight.typeface
@@ -202,25 +207,18 @@ internal class DanmakuEngine(
             actionPaint.textSize = tsPx
             if (actionPaint.typeface != newTypeface) actionPaint.typeface = newTypeface
 
-            val styleChanged = oldTs != tsPx || oldStrokeWidthPx != newStrokeWidthPx || oldTypeface != newTypeface
+            val styleChanged = oldTs != tsPx || oldStrokeWidthPx != newStrokeWidthPx || oldTypeface != newTypeface ||
+                previous.showHighLikeIcon != newConfig.showHighLikeIcon
             if (styleChanged) {
                 cacheStyleGeneration++
                 measureGeneration++
-                // Invalidate current caches to avoid mixing styles.
-                val releaseAt = currentUiFrameId + 1
-                val size = active.size
-                for (i in 0 until size) {
-                    val a = active[i]
-                    val bmp = a.cacheBitmap
-                    if (bmp != null) {
-                        cacheManager.enqueueRelease(bmp, releaseAtFrameId = releaseAt)
-                        a.cacheBitmap = null
-                    }
-                    a.cacheState = DanmakuCacheState.Init
-                    a.cacheGeneration = -1
-                }
+                cacheStyle = null
+                // Rebuilding the scene releases all active and in-flight caches.
             }
-            rebuildRequested = true
+            // Geometry is evaluated in act(). Opacity changes alone do not restart scrolling.
+            if (styleChanged || previous.enabled != newConfig.enabled || previous.speedLevel != newConfig.speedLevel ||
+                previous.localRules != newConfig.localRules
+            ) rebuildRequested = true
         }
     }
 
@@ -242,6 +240,41 @@ internal class DanmakuEngine(
         // No-op: action thread owns state, draw thread only consumes snapshots.
     }
 
+    private fun updateGeometryIfNeeded() {
+        if (!geometryDirty) return
+        geometryDirty = false
+        val cfg = config
+        val height = viewportHeight
+        val topInset = viewportTopInsetPx.coerceIn(0, height)
+        val bottomInset = viewportBottomInsetPx.coerceIn(0, height - topInset)
+
+        actionPaint.textSize = textSizePx
+        actionPaint.getFontMetrics(actionFontMetrics)
+        val textBoxHeight = (actionFontMetrics.descent - actionFontMetrics.ascent) + outlinePadPx * 2f
+        val baseLaneHeight = max(18f, textBoxHeight * 1.15f)
+        val laneHeight = max(textBoxHeight, baseLaneHeight * cfg.laneDensity.laneHeightFactor)
+        val usableHeight = cfg.usableHeight(height, topInset, bottomInset, displayMetrics)
+        val avoidingSubtitles = cfg.subtitleTextSizeSp > 0f || cfg.localRules.subtitleProtection == DanmakuSubtitleProtection.ALWAYS
+        val laneCount = if (avoidingSubtitles && usableHeight < textBoxHeight) 0 else max(1, (usableHeight / laneHeight).toInt())
+        val maxYTop = (topInset + usableHeight - textBoxHeight).toFloat().coerceAtLeast(topInset.toFloat())
+
+        val geometryChanged =
+            configuredLaneCount != laneCount ||
+                configuredTopInsetPx != topInset ||
+                configuredUsableHeightPx != usableHeight ||
+                kotlin.math.abs(configuredLaneHeightPx - laneHeight) > 0.01f ||
+                kotlin.math.abs(configuredMaxYTopPx - maxYTop) > 0.01f
+
+        if (geometryChanged) {
+            configuredLaneCount = laneCount
+            configuredLaneHeightPx = laneHeight
+            configuredTopInsetPx = topInset
+            configuredUsableHeightPx = usableHeight
+            configuredMaxYTopPx = maxYTop
+            rebuildRequested = true
+        }
+    }
+
     override fun act() {
         synchronized(actionStateLock) {
             val cfg = config
@@ -250,7 +283,6 @@ internal class DanmakuEngine(
                 pending.clear()
                 resetLaneState()
                 debugPendingCount = 0
-                debugNextAtMs = null
                 publishEmptySnapshot()
                 return
             }
@@ -262,7 +294,6 @@ internal class DanmakuEngine(
                 pending.clear()
                 resetLaneState()
                 debugPendingCount = 0
-                debugNextAtMs = null
                 publishEmptySnapshot()
                 return
             }
@@ -272,36 +303,11 @@ internal class DanmakuEngine(
             val nowMs = if (rawNowMs >= lastNowMs) rawNowMs else lastNowMs
             lastNowMs = nowMs
 
-            val topInset = viewportTopInsetPx.coerceIn(0, height)
-            val bottomInset = viewportBottomInsetPx.coerceIn(0, height - topInset)
-            val availableHeight = (height - topInset - bottomInset).coerceAtLeast(0)
-
-            actionPaint.textSize = textSizePx
-            actionPaint.getFontMetrics(actionFontMetrics)
-            val textBoxHeight = (actionFontMetrics.descent - actionFontMetrics.ascent) + outlinePad * 2f
-            val baseLaneHeight = max(18f, textBoxHeight * 1.15f)
-            val laneHeight = max(textBoxHeight, baseLaneHeight * cfg.laneDensity.laneHeightFactor)
-            val usableHeight = (availableHeight * cfg.area.coerceIn(0f, 1f)).toInt().coerceAtLeast(0)
-            val laneCount = max(1, (usableHeight / laneHeight).toInt())
-            val maxYTop = (topInset + usableHeight - textBoxHeight).toFloat().coerceAtLeast(topInset.toFloat())
-
-            val geometryChanged =
-                configuredLaneCount != laneCount ||
-                    configuredTopInsetPx != topInset ||
-                    configuredUsableHeightPx != usableHeight ||
-                    kotlin.math.abs(configuredLaneHeightPx - laneHeight) > 0.01f ||
-                    kotlin.math.abs(configuredMaxYTopPx - maxYTop) > 0.01f
-
-            if (geometryChanged) {
-                configuredLaneCount = laneCount
-                configuredLaneHeightPx = laneHeight
-                configuredTopInsetPx = topInset
-                configuredUsableHeightPx = usableHeight
-                configuredMaxYTopPx = maxYTop
-                rebuildRequested = true
-            }
-
-            val rollingDurationMs = computeRollingDurationMs(speedLevel = cfg.speedLevel)
+            updateGeometryIfNeeded()
+            val laneCount = configuredLaneCount
+            val laneHeight = configuredLaneHeightPx
+            val topInset = configuredTopInsetPx
+            val maxYTop = configuredMaxYTopPx
             val fixedDurationMs = FIXED_DURATION_MS
 
             if (rebuildRequested) {
@@ -316,7 +322,7 @@ internal class DanmakuEngine(
                     topInset = topInset,
                     maxYTop = maxYTop,
                 )
-            } else {
+            } else if (laneCount > 0) {
                 pruneExpired(width = width, nowMs = nowMs)
                 processPendingItems(
                     nowMs = nowMs,
@@ -344,7 +350,6 @@ internal class DanmakuEngine(
 
             requestCacheBuilds(outlinePad = outlinePad, cfg = cfg)
             debugPendingCount = pending.size
-            debugNextAtMs = items.getOrNull(index)?.timeMs()
             publishSnapshotIfDirty(nowMs)
         }
     }
@@ -353,23 +358,25 @@ internal class DanmakuEngine(
         latestSnapshot.also {
             it.positionMs = currentPositionMs
             it.pendingCount = debugPendingCount
-            it.nextAtMs = debugNextAtMs
         }
 
     override fun draw(canvas: Canvas, snapshot: RenderSnapshot, config: DanmakuConfig) {
         val cfg = config
-        if (!cfg.enabled) return
+        if (!cfg.enabled || snapshot.count == 0 || cfg.opacity <= 0f) {
+            lastDrawCachedCount = 0
+            lastDrawFallbackCount = 0
+            return
+        }
 
         // Update draw paints lazily (main thread).
         val ts = textSizePx
-        if (drawFill.textSize != ts) {
+        val desiredTypeface = cfg.fontWeight.typeface
+        if (drawFill.textSize != ts || drawFill.typeface != desiredTypeface || drawFontMetrics.ascent == 0f) {
             drawFill.textSize = ts
             drawStroke.textSize = ts
-        }
-        val desiredTypeface = cfg.fontWeight.typeface
-        if (drawFill.typeface != desiredTypeface) {
             drawFill.typeface = desiredTypeface
             drawStroke.typeface = desiredTypeface
+            drawFill.getFontMetrics(drawFontMetrics)
         }
         if (drawStroke.strokeWidth != strokeWidthPx) {
             drawStroke.strokeWidth = strokeWidthPx
@@ -386,7 +393,6 @@ internal class DanmakuEngine(
             emotePlaceholderStroke.color = (strokeA shl 24) or 0xFFFFFF
         }
 
-        drawFill.getFontMetrics(drawFontMetrics)
         val baselineOffset = outlinePad - drawFontMetrics.ascent
         val emoteSizePx = (drawFontMetrics.descent - drawFontMetrics.ascent).coerceAtLeast(1f)
         val styleGen = cacheStyleGeneration
@@ -428,98 +434,97 @@ internal class DanmakuEngine(
 
     override fun setDanmakus(list: List<Danmaku>) {
         synchronized(actionStateLock) {
-            clearActives()
-            resetLaneState()
-            pending.clear()
-            items =
-                list
-                    .sortedBy { it.timeMs }
-                    .mapTo(ArrayList(list.size.coerceAtLeast(0))) { DanmakuItem(it) }
-            index = 0
-            lastNowMs = 0
-            rebuildRequested = true
-            debugPendingCount = 0
-            debugNextAtMs = items.firstOrNull()?.timeMs()
-            publishEmptySnapshot()
+            replaceTimeline(list.sortedBy { it.timeMs })
         }
     }
 
-    override fun appendDanmakus(list: List<Danmaku>, alreadySorted: Boolean) {
-        synchronized(actionStateLock) {
-        if (list.isEmpty()) return
-        if (items.isEmpty()) {
-            setDanmakus(list)
-            return
-        }
-        val newItems =
-            if (alreadySorted) {
-                list
-            } else {
-                list.sortedBy { it.timeMs }
-            }
-        val lastTime = items.lastOrNull()?.timeMs() ?: Int.MIN_VALUE
-        if (newItems.firstOrNull()?.timeMs ?: Int.MIN_VALUE >= lastTime) {
-            for (d in newItems) items.add(DanmakuItem(d))
-            debugNextAtMs = items.getOrNull(index)?.timeMs()
-            return
-        }
-        // Rare: merge & reset.
-        for (d in newItems) items.add(DanmakuItem(d))
-        items.sortBy { it.timeMs() }
+    private fun replaceTimeline(sorted: List<Danmaku>) {
+        clearActives()
+        resetLaneState()
+        pending.clear()
+        items = sorted.mapTo(ArrayDeque(sorted.size)) { DanmakuItem(it) }
+        index = 0
+        lastNowMs = 0
         rebuildRequested = true
-        seekTo(currentPositionMs)
+        debugPendingCount = 0
+        publishEmptySnapshot()
+    }
+
+    override fun appendDanmakus(list: List<Danmaku>, alreadySorted: Boolean) {
+        if (list.isEmpty()) return
+        synchronized(actionStateLock) {
+            val newItems = if (alreadySorted) list else list.sortedBy { it.timeMs }
+            if (items.isEmpty()) {
+                replaceTimeline(newItems)
+                return
+            }
+            val outOfOrder = newItems.first().timeMs < items.last().timeMs()
+            for (d in newItems) items.add(DanmakuItem(d))
+            if (outOfOrder) {
+                items.sortBy { it.timeMs() }
+                rebuildRequested = true
+            }
         }
     }
 
     override fun trimToMax(maxItems: Int) {
         synchronized(actionStateLock) {
-        if (maxItems <= 0) return
-        val drop = items.size - maxItems
-        if (drop <= 0) return
-        items = items.subList(drop, items.size).toMutableList()
-        index = (index - drop).coerceIn(0, items.size)
-        debugNextAtMs = items.getOrNull(index)?.timeMs()
+            if (maxItems <= 0) return
+            val drop = items.size - maxItems
+            if (drop <= 0) return
+            repeat(drop) { items.removeFirst() }
+            index = (index - drop).coerceIn(0, items.size)
         }
     }
 
     override fun trimToTimeRange(minTimeMs: Long, maxTimeMs: Long) {
         synchronized(actionStateLock) {
-        if (items.isEmpty()) return
-        val min = minTimeMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val max = maxTimeMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        if (max <= min) return
+            if (items.isEmpty()) return
+            val min = minTimeMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val max = maxTimeMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            if (max <= min) return
 
-        val start = lowerBound(min)
-        val end = lowerBound(max)
-        if (start <= 0 && end >= items.size) return
-        if (start >= end) {
-            items.clear()
-            index = 0
-            clearActives()
-            resetLaneState()
-            pending.clear()
-            lastNowMs = 0
-            rebuildRequested = true
-            publishEmptySnapshot()
-            return
-        }
-        items = items.subList(start, end).toMutableList()
-        index = (index - start).coerceIn(0, items.size)
-        rebuildRequested = true
-        seekTo(currentPositionMs)
+            val start = lowerBound(min)
+            val end = lowerBound(max)
+            if (start <= 0 && end >= items.size) return
+            if (start >= end) {
+                items.clear()
+                index = 0
+                clearActives()
+                resetLaneState()
+                pending.clear()
+                lastNowMs = 0
+                rebuildRequested = true
+                publishEmptySnapshot()
+                return
+            }
+            // Normal segment eviction drops one edge of a large window. Shrink storage
+            // when jumping to a distant segment, but avoid copying the full window per trim.
+            if (end - start < items.size / 2) {
+                items = ArrayDeque(items.subList(start, end))
+            } else {
+                repeat(items.size - end) { items.removeLast() }
+                repeat(start) { items.removeFirst() }
+            }
+            index = (index - start).coerceIn(0, items.size)
+            if (active.any { it.timeMs() !in min until max } || pending.any { it.item.timeMs() !in min until max }) {
+                rebuildRequested = true
+            }
         }
     }
 
     override fun seekTo(positionMs: Long) {
         synchronized(actionStateLock) {
             val pos = positionMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            currentPositionMs = pos.toLong()
+            updateGeometryIfNeeded()
             rebuildScene(
                 nowMs = pos,
                 width = viewportWidth.coerceAtLeast(0),
                 outlinePad = outlinePadPx,
-                rollingDurationMs = computeRollingDurationMs(config.speedLevel),
+                rollingDurationMs = rollingDurationMs,
                 fixedDurationMs = FIXED_DURATION_MS,
-                laneCount = configuredLaneCount.coerceAtLeast(1),
+                laneCount = configuredLaneCount,
                 laneHeight = configuredLaneHeightPx.takeIf { it > 0f } ?: max(18f, textSizePx * 1.15f),
                 topInset = configuredTopInsetPx,
                 maxYTop = configuredMaxYTopPx.coerceAtLeast(configuredTopInsetPx.toFloat()),
@@ -535,7 +540,6 @@ internal class DanmakuEngine(
             resetLaneState()
             rebuildRequested = true
             debugPendingCount = 0
-            debugNextAtMs = null
             publishEmptySnapshot()
         }
     }
@@ -579,15 +583,12 @@ internal class DanmakuEngine(
         out.ensureCapacity(active.size)
         out.positionMs = nowMs.toLong()
         out.pendingCount = pending.size
-        out.nextAtMs = items.getOrNull(index)?.timeMs()
-        var count = 0
-        for (item in active) {
-            out.items[count] = item
-            out.yTop[count] = item.layoutTopPx
-            out.textWidth[count] = item.textWidthPx
-            count++
+        for (i in active.indices) {
+            val item = active[i]
+            out.items[i] = item
+            out.yTop[i] = item.layoutTopPx
         }
-        out.count = count
+        out.count = active.size
         latestSnapshot = out
         snapshotDirty = false
     }
@@ -612,19 +613,24 @@ internal class DanmakuEngine(
         if (width <= 0 || laneCount <= 0) {
             index = lowerBound(nowMs)
             debugPendingCount = 0
-            debugNextAtMs = items.getOrNull(index)?.timeMs()
             snapshotDirty = true
             return
         }
-        index = lowerBound((nowMs - max(rollingDurationMs, fixedDurationMs)).coerceAtLeast(0))
-        while (index < items.size && items[index].timeMs() <= nowMs) {
-            val item = items[index]
-            index++
-            if (item.data.text.isBlank()) continue
-            if (item.timeMs() < nowMs - max(rollingDurationMs, fixedDurationMs)) continue
+        val first = lowerBound((nowMs - max(rollingDurationMs, fixedDurationMs)).coerceAtLeast(0))
+        val end = firstAfter(nowMs)
+        // Expired fixed comments must not consume a slot in the newest-visible selection.
+        val rules = config.localRules
+        index = rules.rebuildStart(first, end) {
+            val data = items[it].data
+            if (data.startAtSeek(nowMs, rollingDurationMs, fixedDurationMs) < 0) null else data.text
+        }
+        while (index < end) {
+            val item = items[index++]
+            val startMs = item.data.startAtSeek(nowMs, rollingDurationMs, fixedDurationMs)
+            if (startMs < 0 || item.data.text.isBlank() || rules.blocks(item.data.text)) continue
             tryAdmitItem(
                 item = item,
-                nowMs = nowMs,
+                nowMs = startMs,
                 width = width,
                 outlinePad = outlinePad,
                 rollingDurationMs = rollingDurationMs,
@@ -637,7 +643,6 @@ internal class DanmakuEngine(
             )
         }
         debugPendingCount = pending.size
-        debugNextAtMs = items.getOrNull(index)?.timeMs()
         snapshotDirty = true
     }
 
@@ -675,21 +680,17 @@ internal class DanmakuEngine(
         topInset: Int,
         maxYTop: Float,
     ) {
-        if (pending.isEmpty()) return
-        val pendingCount = pending.size
+        // Every retry is appended at now + DELAY_STEP_MS on the monotonic action clock.
+        // The first future deadline therefore puts the entire queue to sleep.
         var processed = 0
-        var indexInQueue = 0
-        while (indexInQueue < pendingCount && pending.isNotEmpty()) {
+        while (pending.isNotEmpty() && processed < MAX_PENDING_RETRY_PER_FRAME) {
+            if (config.localRules.full(active.size)) {
+                pending.clear()
+                return
+            }
+            if (pending.first().nextTryMs > nowMs) return
             val entry = pending.removeFirst()
-            indexInQueue++
-            if (entry.nextTryMs > nowMs) {
-                pending.addLast(entry)
-                continue
-            }
-            if (processed >= MAX_PENDING_RETRY_PER_FRAME) {
-                pending.addLast(entry)
-                continue
-            }
+            if (nowMs - entry.firstTryMs >= MAX_DELAY_MS) continue
             processed++
             val admitted =
                 tryAdmitItem(
@@ -706,8 +707,7 @@ internal class DanmakuEngine(
                     allowPending = false,
                 )
             if (admitted) continue
-            val age = nowMs - entry.firstTryMs
-            if (entry.retryCount >= MAX_PENDING_RETRY_COUNT || age >= MAX_DELAY_MS) continue
+            if (entry.retryCount >= MAX_PENDING_RETRY_COUNT) continue
             entry.retryCount += 1
             entry.nextTryMs = nowMs + DELAY_STEP_MS
             pending.addLast(entry)
@@ -725,15 +725,16 @@ internal class DanmakuEngine(
         topInset: Int,
         maxYTop: Float,
     ) {
-        skipOld(nowMs, rollingDurationMs)
-        dropIfLagging(nowMs)
+        val dropBefore = nowMs - min(rollingDurationMs, MAX_CATCH_UP_LAG_MS)
+        if (index < items.size && items[index].timeMs() < dropBefore) index = lowerBound(dropBefore)
         var spawnAttempts = 0
         while (index < items.size && items[index].timeMs() <= nowMs) {
+            if (skipWhenAtCapacity(nowMs)) break
             if (spawnAttempts >= MAX_SPAWN_PER_FRAME) break
             val item = items[index]
             index++
             spawnAttempts++
-            if (item.data.text.isBlank()) continue
+            if (item.data.text.isBlank() || config.localRules.blocks(item.data.text)) continue
             tryAdmitItem(
                 item = item,
                 nowMs = nowMs,
@@ -924,7 +925,7 @@ internal class DanmakuEngine(
     ) {
         if (active.isEmpty()) return
         if (cacheManager.queueDepth() >= MAX_CACHE_QUEUE_DEPTH) return
-        val style =
+        val style = cacheStyle ?:
             CacheStyle(
                 textSizePx = textSizePx,
                 fontWeight = cfg.fontWeight,
@@ -932,8 +933,7 @@ internal class DanmakuEngine(
                 outlinePadPx = outlinePad,
                 showHighLikeIcon = cfg.showHighLikeIcon,
                 generation = cacheStyleGeneration,
-            )
-        val releaseAtFrameId = currentUiFrameId + 1
+            ).also { cacheStyle = it }
         val scanCount = min(active.size, MAX_CACHE_SCAN_PER_FRAME)
         var requested = 0
         for (offset in 0 until scanCount) {
@@ -941,17 +941,12 @@ internal class DanmakuEngine(
             if (cacheManager.queueDepth() >= MAX_CACHE_QUEUE_DEPTH) break
             val indexInActive = (cacheProbeCursor + offset) % active.size
             val item = active[indexInActive]
-            val bmp = item.cacheBitmap
-            val hasValidCache = bmp != null && !bmp.isRecycled && item.cacheGeneration == style.generation
-            if (hasValidCache) continue
-            if (item.cacheState == DanmakuCacheState.Rendering) continue
+            if (item.cacheState != DanmakuCacheState.Init) continue
             if (!inlineImagesReadyOrPrefetch(item)) continue
-            item.cacheState = DanmakuCacheState.Rendering
             cacheManager.requestBuildCache(
                 item = item,
                 textWidthPx = item.textWidthPx,
                 style = style,
-                releaseAtFrameId = releaseAtFrameId,
             )
             requested++
         }
@@ -959,13 +954,7 @@ internal class DanmakuEngine(
     }
 
     private fun releaseItemCache(item: DanmakuItem, releaseAtFrameId: Int) {
-        val bmp = item.cacheBitmap
-        if (bmp != null) {
-            cacheManager.enqueueRelease(bmp, releaseAtFrameId = releaseAtFrameId)
-            item.cacheBitmap = null
-        }
-        item.cacheState = DanmakuCacheState.Init
-        item.cacheGeneration = -1
+        cacheManager.enqueueRelease(item.releaseCache(), releaseAtFrameId)
     }
 
     private fun clearLaneReferenceIfMatch(item: DanmakuItem) {
@@ -988,15 +977,7 @@ internal class DanmakuEngine(
     }
 
     private fun inlineImagesReadyOrPrefetch(item: DanmakuItem): Boolean {
-        val text = item.data.text
-        if ((!config.showHighLikeIcon || !item.data.isHighLiked) && !text.contains('[')) return true
-        val segments =
-            item.inlineSegments
-                ?: run {
-                    val parsed = parseInlineSegments(item) ?: return true
-                    if (shouldCacheInlineSegments(item)) item.inlineSegments = parsed
-                    parsed
-                }
+        val segments = item.inlineSegments(config.showHighLikeIcon) ?: return true
         var ready = true
         for (seg in segments) {
             if (seg !is DanmakuInlineSegment.Emote) continue
@@ -1061,18 +1042,11 @@ internal class DanmakuEngine(
         return max(safeFallback, travel)
     }
 
-    private fun skipOld(nowMs: Int, rollingDurationMs: Int) {
-        val ignoreBefore = nowMs - rollingDurationMs
-        while (index < items.size && items[index].timeMs() < ignoreBefore) {
-            index++
-        }
-    }
-
-    private fun dropIfLagging(nowMs: Int) {
-        val dropBefore = nowMs - MAX_CATCH_UP_LAG_MS
-        while (index < items.size && items[index].timeMs() < dropBefore) {
-            index++
-        }
+    private fun skipWhenAtCapacity(nowMs: Int): Boolean {
+        if (!config.localRules.full(active.size)) return false
+        // Skip the burst without measuring it or replaying stale comments when a lane opens.
+        index = firstAfter(nowMs)
+        return true
     }
 
     private fun enqueuePending(item: DanmakuItem, nowMs: Int) {
@@ -1112,84 +1086,23 @@ internal class DanmakuEngine(
             return item.measuredWidthPx
         }
         val text = item.data.text
-        val width =
-            if (text.isBlank()) {
-                outlinePad * 2f
-            } else if ((!config.showHighLikeIcon || !item.data.isHighLiked) && !text.contains('[')) {
-                actionPaint.measureText(text) + outlinePad * 2f
-            } else {
-                measureTextWidthWithInlineSegments(item = item, paint = actionPaint, outlinePad = outlinePad)
+        val segments = item.inlineSegments(config.showHighLikeIcon)
+        var width = outlinePad * 2f
+        if (segments == null) {
+            width += actionPaint.measureText(text)
+        } else {
+            val emoteSize = (actionFontMetrics.descent - actionFontMetrics.ascent).coerceAtLeast(1f)
+            for (segment in segments) {
+                width += when (segment) {
+                    is DanmakuInlineSegment.Text -> actionPaint.measureText(text, segment.start, segment.end)
+                    is DanmakuInlineSegment.Emote -> emoteSize
+                    DanmakuInlineSegment.HighLikeIcon -> emoteSize + inlineIconGapPx(emoteSize)
+                }
             }
+        }
         item.measuredWidthPx = width
         item.measureGeneration = measureGeneration
         return width
-    }
-
-    private fun measureTextWidthWithInlineSegments(item: DanmakuItem, paint: Paint, outlinePad: Float): Float {
-        val text = item.data.text
-        paint.getFontMetrics(actionFontMetrics)
-        val emoteSizePx = (actionFontMetrics.descent - actionFontMetrics.ascent).coerceAtLeast(1f)
-
-        var w = 0f
-        if (config.showHighLikeIcon && item.data.isHighLiked) {
-            w += emoteSizePx + inlineIconGapPx(emoteSizePx)
-        }
-        if (!text.contains('[')) return w + paint.measureText(text) + outlinePad * 2f
-        var i = 0
-        while (i < text.length) {
-            val open = text.indexOf('[', startIndex = i)
-            if (open < 0) {
-                w += paint.measureText(text, i, text.length)
-                break
-            }
-            val close = text.indexOf(']', startIndex = open + 1)
-            if (close < 0) {
-                w += paint.measureText(text, i, text.length)
-                break
-            }
-            if (open > i) {
-                w += paint.measureText(text, i, open)
-            }
-            val token = text.substring(open, close + 1)
-            val url = ReplyEmotePanelRepository.urlForToken(token)
-            if (url != null && url.startsWith("http")) {
-                w += emoteSizePx
-            } else {
-                w += paint.measureText(text, open, close + 1)
-            }
-            i = close + 1
-        }
-        return w + outlinePad * 2f
-    }
-
-    private fun parseInlineSegments(item: DanmakuItem): List<DanmakuInlineSegment>? {
-        val text = item.data.text
-        var i = 0
-        var lastTextStart = 0
-        var hasInline = false
-        val out = ArrayList<DanmakuInlineSegment>(8)
-        if (config.showHighLikeIcon && item.data.isHighLiked) {
-            out.add(DanmakuInlineSegment.HighLikeIcon)
-            hasInline = true
-        }
-        while (i < text.length) {
-            val open = text.indexOf('[', startIndex = i)
-            if (open < 0) break
-            val close = text.indexOf(']', startIndex = open + 1)
-            if (close < 0) break
-            val token = text.substring(open, close + 1)
-            val url = ReplyEmotePanelRepository.urlForToken(token)
-            if (url != null && url.startsWith("http")) {
-                hasInline = true
-                if (open > lastTextStart) out.add(DanmakuInlineSegment.Text(start = lastTextStart, end = open))
-                out.add(DanmakuInlineSegment.Emote(url = url))
-                lastTextStart = close + 1
-            }
-            i = close + 1
-        }
-        if (!hasInline) return null
-        if (lastTextStart < text.length) out.add(DanmakuInlineSegment.Text(start = lastTextStart, end = text.length))
-        return out
     }
 
     private fun drawTextDirect(
@@ -1215,14 +1128,7 @@ internal class DanmakuEngine(
 
         val textX = x + outlinePad
         val baseline = yTop + baselineOffset
-
-        val segments =
-            item.inlineSegments
-                ?: run {
-                    val parsed = parseInlineSegments(item)
-                    if (parsed != null && shouldCacheInlineSegments(item)) item.inlineSegments = parsed
-                    parsed
-        }
+        val segments = item.inlineSegments(config.showHighLikeIcon)
         if (segments == null) {
             if (drawStrokeEnabled) canvas.drawText(text, textX, baseline, drawStroke)
             canvas.drawText(text, textX, baseline, drawFill)
@@ -1248,7 +1154,6 @@ internal class DanmakuEngine(
                         emoteTmpRectF.set(cursorX, emoteTop, cursorX + emoteSizePx, emoteTop + emoteSizePx)
                         canvas.drawBitmap(bmp, null, emoteTmpRectF, emotePaint)
                     } else {
-                        // Prefetch is throttled elsewhere (later step). For now, do a best-effort prefetch.
                         EmoteBitmapLoader.prefetch(seg.url)
                         emoteTmpRectF.set(cursorX, emoteTop, cursorX + emoteSizePx, emoteTop + emoteSizePx)
                         canvas.drawRoundRect(emoteTmpRectF, r, r, emotePlaceholderFill)
@@ -1262,11 +1167,6 @@ internal class DanmakuEngine(
                 }
             }
         }
-    }
-
-    private fun shouldCacheInlineSegments(item: DanmakuItem): Boolean {
-        val text = item.data.text
-        return !text.contains('[') || ReplyEmotePanelRepository.version() > 0
     }
 
     private fun inlineIconGapPx(iconSizePx: Float): Float = (iconSizePx * 0.14f).coerceAtLeast(density * 2f)
@@ -1283,6 +1183,8 @@ internal class DanmakuEngine(
         icon.alpha = alpha.coerceIn(0, 255)
         icon.draw(canvas)
     }
+
+    private fun firstAfter(pos: Int): Int = if (pos == Int.MAX_VALUE) items.size else lowerBound(pos + 1)
 
     private fun lowerBound(pos: Int): Int {
         var l = 0

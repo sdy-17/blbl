@@ -2,8 +2,7 @@
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="?attr/blblPageBackdrop">
+    android:layout_height="match_parent">
 
     <LinearLayout
         android:id="@+id/sidebar"
@@ -18,16 +17,16 @@
 
         <com.google.android.material.imageview.ShapeableImageView
             android:id="@+id/iv_sidebar_user"
+            style="@style/BlblCustomFocus"
             android:layout_width="@dimen/sidebar_user_size"
             android:layout_height="@dimen/sidebar_user_size"
             android:layout_gravity="center_horizontal"
             android:layout_marginTop="@dimen/sidebar_user_margin_top"
             android:clickable="true"
-            android:defaultFocusHighlightEnabled="false"
             android:focusable="true"
             android:padding="1dp"
             android:stateListAnimator="@animator/blbl_focus_scale"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@string/action_user_info"
             android:src="@android:drawable/sym_def_app_icon"
             app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay_Blbl_Circular"
             app:strokeColor="?attr/blblFocusStrokeColor"
@@ -58,7 +57,8 @@
             android:layout_weight="1"
             android:clipChildren="false"
             android:clipToPadding="false"
-            android:paddingVertical="0dp" />
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp" />
 
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/btn_sidebar_settings"

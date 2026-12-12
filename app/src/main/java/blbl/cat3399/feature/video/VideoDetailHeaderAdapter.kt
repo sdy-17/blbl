@@ -2,18 +2,21 @@ package blbl.cat3399.feature.video
 
 import android.text.Layout
 import android.text.StaticLayout
+import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.ViewGroup
-import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import blbl.cat3399.R
 import blbl.cat3399.core.model.VideoTag
 import blbl.cat3399.core.image.ImageLoader
 import blbl.cat3399.core.image.ImageUrl
 import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.ui.cloneInUserScale
+import blbl.cat3399.core.ui.ThemeColor
 import blbl.cat3399.databinding.ItemVideoDetailHeaderBinding
 import blbl.cat3399.feature.player.HoldToTriggerController
 import com.google.android.material.chip.Chip
@@ -78,6 +81,9 @@ class VideoDetailHeaderAdapter(
     private var seasonScrollToStart: Boolean = false
 
     private var recommendHeaderText: String? = null
+    private var watchText: String? = null
+    private var progressPermille: Int? = null
+    private val statusPayload = Any()
 
     init {
         setHasStableIds(true)
@@ -101,6 +107,28 @@ class VideoDetailHeaderAdapter(
 
     fun invalidateSizing() {
         notifyItemChanged(0)
+    }
+
+    fun updateWatchStatus(label: String?, progress: Int?, playLabel: String) {
+        if (watchText == label && progressPermille == progress && primaryButtonText == playLabel) return
+        watchText = label
+        progressPermille = progress
+        primaryButtonText = playLabel
+        notifyItemChanged(0, statusPayload)
+    }
+
+    fun updateSocial(liked: Boolean, coins: Int, favored: Boolean) {
+        if (actionLiked == liked && actionCoinCount == coins && actionFavored == favored) return
+        actionLiked = liked
+        actionCoinCount = coins
+        actionFavored = favored
+        notifyItemChanged(0, statusPayload)
+    }
+
+    fun updateRecommendationTitle(text: String) {
+        if (recommendHeaderText == text) return
+        recommendHeaderText = text
+        notifyItemChanged(0, statusPayload)
     }
 
     fun update(
@@ -205,14 +233,43 @@ class VideoDetailHeaderAdapter(
             onPartCardClick = onPartCardClick,
             onSeasonCardClick = onSeasonCardClick,
             onDescExpandClick = {
-                if (descExpanded) {
-                    false
-                } else {
-                    descExpanded = true
-                    true
-                }
+                descExpanded = !descExpanded
+                descExpanded
             },
         )
+    }
+
+    override fun onBindViewHolder(holder: Vh, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === statusPayload }) {
+            bindStatus(holder)
+        } else {
+            onBindViewHolder(holder, position)
+        }
+    }
+
+    private fun bindStatus(holder: Vh) {
+        with(holder.binding) {
+            tvWatchStatus.isVisible = !watchText.isNullOrBlank()
+            tvWatchStatus.text = watchText.orEmpty()
+            progressWatch.isVisible = progressPermille != null
+            progressWatch.progress = progressPermille ?: 0
+            btnPlay.text = primaryButtonText?.trim().takeUnless { it.isNullOrBlank() } ?: root.context.getString(R.string.my_btn_play)
+            tvRecommendHeader.isVisible = !recommendHeaderText.isNullOrBlank()
+            tvRecommendHeader.text = recommendHeaderText.orEmpty()
+        }
+        if (!showActions) return
+        val binding = holder.binding
+        val context = binding.root.context
+        val activeColor = ColorStateList.valueOf(ThemeColor.resolve(context, R.attr.blblAccent, R.color.blbl_blue))
+        val inactiveColor = ColorStateList.valueOf(ThemeColor.resolve(context, android.R.attr.textColorSecondary, R.color.blbl_text_secondary))
+        binding.ivLike.imageTintList = if (actionLiked) activeColor else inactiveColor
+        binding.ivCoin.imageTintList = if (actionCoinCount > 0) activeColor else inactiveColor
+        binding.ivFav.imageTintList = if (actionFavored) activeColor else inactiveColor
+        binding.ivComments.imageTintList = inactiveColor
+        binding.btnLike.contentDescription = context.getString(if (actionLiked) R.string.detail_liked else R.string.detail_like_hint)
+        binding.btnCoin.contentDescription =
+            if (actionCoinCount > 0) context.getString(R.string.detail_coined, actionCoinCount) else context.getString(R.string.action_coin)
+        binding.btnFav.contentDescription = context.getString(if (actionFavored) R.string.detail_favorited else R.string.my_tab_fav)
     }
 
     override fun onBindViewHolder(holder: Vh, position: Int) {
@@ -228,12 +285,8 @@ class VideoDetailHeaderAdapter(
             upAvatar = upAvatar,
             tabName = tabName,
             tags = tags,
-            primaryButtonText = primaryButtonText,
             secondaryButtonText = secondaryButtonText,
             showActions = showActions,
-            actionLiked = actionLiked,
-            actionCoinCount = actionCoinCount,
-            actionFavored = actionFavored,
             showCommentsAction = showCommentsAction,
             partsHeaderText = partsHeaderText,
             partsCards = partsCards,
@@ -247,8 +300,8 @@ class VideoDetailHeaderAdapter(
             seasonOrderReversed = seasonOrderReversed,
             seasonAutoScrollToSelected = seasonAutoScrollToSelected,
             seasonScrollToStart = seasonScrollToStart,
-            recommendHeaderText = recommendHeaderText,
         )
+        bindStatus(holder)
     }
 
     override fun onViewAttachedToWindow(holder: Vh) {
@@ -327,11 +380,9 @@ class VideoDetailHeaderAdapter(
                 if (tab.isNotBlank()) onTabClick(tab)
             }
             binding.layoutDesc.setOnClickListener {
-                if (onDescExpandClick()) {
-                    applyDescExpanded(expanded = true)
-                    binding.layoutDesc.requestFocus()
-                    binding.root.requestLayout()
-                }
+                applyDescExpanded(expanded = onDescExpandClick())
+                binding.layoutDesc.requestFocus()
+                binding.root.requestLayout()
             }
 
             binding.cardUp.setOnFocusChangeListener { _, hasFocus ->
@@ -377,12 +428,8 @@ class VideoDetailHeaderAdapter(
             upAvatar: String?,
             tabName: String?,
             tags: List<VideoTag>,
-            primaryButtonText: String?,
             secondaryButtonText: String?,
             showActions: Boolean,
-            actionLiked: Boolean,
-            actionCoinCount: Int,
-            actionFavored: Boolean,
             showCommentsAction: Boolean,
             partsHeaderText: String?,
             partsCards: List<VideoCard>,
@@ -396,7 +443,6 @@ class VideoDetailHeaderAdapter(
             seasonOrderReversed: Boolean,
             seasonAutoScrollToSelected: Boolean,
             seasonScrollToStart: Boolean,
-            recommendHeaderText: String?,
         ) {
             binding.tvTitle.text = title?.trim().takeIf { !it.isNullOrBlank() } ?: "-"
 
@@ -443,8 +489,6 @@ class VideoDetailHeaderAdapter(
             binding.cardTab.tag = safeTab
             binding.tvTab.text = safeTab?.let { "分区：$it" }.orEmpty()
 
-            binding.btnPlay.text = primaryButtonText?.trim().takeIf { !it.isNullOrBlank() } ?: "播放"
-
             val safeSecondary = secondaryButtonText?.trim().takeIf { !it.isNullOrBlank() }
             binding.btnSecondary.isVisible = safeSecondary != null
             binding.btnSecondary.text = safeSecondary.orEmpty()
@@ -453,16 +497,7 @@ class VideoDetailHeaderAdapter(
             binding.btnCoin.isVisible = showActions
             binding.btnFav.isVisible = showActions
             binding.btnComments.isVisible = showCommentsAction && onCommentsClick != null
-            if (showActions) {
-                val activeColor = ContextCompat.getColorStateList(binding.root.context, blbl.cat3399.R.color.blbl_blue)
-                val inactiveColor = ContextCompat.getColorStateList(binding.root.context, blbl.cat3399.R.color.blbl_text_secondary)
-                binding.ivLike.imageTintList = if (actionLiked) activeColor else inactiveColor
-                binding.ivCoin.imageTintList = if (actionCoinCount > 0) activeColor else inactiveColor
-                binding.ivFav.imageTintList = if (actionFavored) activeColor else inactiveColor
-                binding.ivComments.imageTintList = inactiveColor
-            } else {
-                likeHoldController.cancel(resetTriggered = true)
-            }
+            if (!showActions) likeHoldController.cancel(resetTriggered = true)
 
             val safePartsHeader = partsHeaderText?.trim()?.takeIf { it.isNotBlank() }
             val showParts = safePartsHeader != null && partsCards.isNotEmpty()
@@ -544,10 +579,6 @@ class VideoDetailHeaderAdapter(
                 lastSeasonAutoScrollKey = null
             }
 
-            val safeRecommend = recommendHeaderText?.trim()?.takeIf { it.isNotBlank() }
-            binding.tvRecommendHeader.isVisible = safeRecommend != null
-            binding.tvRecommendHeader.text = safeRecommend.orEmpty()
-
             // Nested horizontal lists can change their measured height after adapter updates;
             // ensure the header item gets re-measured to avoid overlap with following items.
             binding.root.requestLayout()
@@ -559,14 +590,15 @@ class VideoDetailHeaderAdapter(
 
         private fun bindDesc(desc: String?, expanded: Boolean) {
             val safeDesc = desc?.trim().takeIf { !it.isNullOrBlank() }
-            binding.tvDesc.text = safeDesc ?: "暂无简介"
+            if (safeDesc != null && lastDescLayoutKey == safeDesc && binding.tvDesc.width > 0) return
+            binding.tvDesc.text = safeDesc ?: binding.root.context.getString(R.string.player_info_desc_empty)
             lastDescLayoutKey = safeDesc
             applyDescFocusable(expandable = false)
             applyDescExpanded(expanded = false, expandable = false)
             if (safeDesc == null) return
 
-            binding.layoutDesc.post {
-                if (lastDescLayoutKey != safeDesc) return@post
+            binding.layoutDesc.doOnLayout {
+                if (lastDescLayoutKey != safeDesc) return@doOnLayout
                 val expandable = descLineCount(safeDesc) > DESC_COLLAPSED_TEXT_LINES
                 applyDescFocusable(expandable = expandable)
                 applyDescExpanded(expanded = expanded && expandable, expandable = expandable)
@@ -579,13 +611,9 @@ class VideoDetailHeaderAdapter(
         }
 
         private fun applyDescExpanded(expanded: Boolean, expandable: Boolean = true) {
-            if (expanded) {
-                binding.tvDesc.maxLines = Int.MAX_VALUE
-                binding.tvDescMoreIndicator.isVisible = false
-            } else {
-                binding.tvDesc.maxLines = DESC_COLLAPSED_TEXT_LINES
-                binding.tvDescMoreIndicator.isVisible = expandable
-            }
+            binding.tvDesc.maxLines = if (expanded) Int.MAX_VALUE else DESC_COLLAPSED_TEXT_LINES
+            binding.tvDescMoreIndicator.isVisible = expandable
+            binding.tvDescMoreIndicator.setText(if (expanded) R.string.detail_collapse else R.string.detail_expand)
         }
 
         private fun descLineCount(text: CharSequence): Int {
@@ -641,7 +669,9 @@ class VideoDetailHeaderAdapter(
                     } else {
                         blbl.cat3399.R.dimen.video_detail_header_cover_width
                     },
-                )
+                ).let { maxWidth ->
+                    if (usePosterCover) maxWidth else minOf(maxWidth, (binding.root.resources.displayMetrics.widthPixels * 0.38f).toInt())
+                }
             if (params.dimensionRatio == targetRatio && params.width == targetWidthPx) return
             params.dimensionRatio = targetRatio
             params.width = targetWidthPx

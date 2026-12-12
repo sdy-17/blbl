@@ -19,14 +19,13 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.SimpleItemAnimator
-import blbl.cat3399.BuildConfig
+import androidx.viewpager2.widget.ViewPager2
 import blbl.cat3399.R
 import blbl.cat3399.core.account.AccountSessionStore
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.log.CrashTracker
 import blbl.cat3399.core.net.BiliClient
-import blbl.cat3399.core.prefs.AppPrefs
 import blbl.cat3399.core.tv.RemoteKeys
 import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.BaseActivity
@@ -44,9 +43,8 @@ import blbl.cat3399.databinding.ActivityMainBinding
 import blbl.cat3399.databinding.DialogUserInfoBinding
 import blbl.cat3399.feature.following.FollowingListActivity
 import blbl.cat3399.feature.login.QrLoginActivity
-import blbl.cat3399.feature.player.engine.IjkPlayerPlugin
-import blbl.cat3399.feature.player.engine.IjkPlayerPluginUi
 import blbl.cat3399.feature.settings.SettingsActivity
+import blbl.cat3399.feature.settings.offerCheckedUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -65,18 +63,16 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
     private var needForceInitialSidebarFocus: Boolean = false
     private var launchNavId: Int = SidebarNavAdapter.ID_HOME
     private var currentRootNavId: Int? = null
+    private var renderedProfile: String? = null
+    private var sidebarRequest: Job? = null
     private var lastMainFocusedView: WeakReference<View>? = null
     private var pausedFocusedView: WeakReference<View>? = null
     private var pausedFocusWasInMain: Boolean = false
     private var focusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
     private var disclaimerPopup: PopupHandle? = null
     private var crashPromptPopup: PopupHandle? = null
-    private var ijkKernelPromptPopup: PopupHandle? = null
-    private var autoUpdatePromptPopup: PopupHandle? = null
-    private var ijkKernelPromptShown: Boolean = false
     private var autoUpdateCheckStarted: Boolean = false
-    private var autoUpdatePromptShownVersion: String? = null
-    private var pendingAutoUpdate: ApkUpdater.RemoteUpdate? = null
+    private var pendingAutoUpdate: (() -> Unit)? = null
     private var autoUpdateCheckJob: Job? = null
     private lateinit var userInfoOverlay: DialogUserInfoBinding
     private val userInfoReturnFocus = FocusReturn()
@@ -103,6 +99,7 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val safeState = restoredState
+        renderedProfile = safeState?.getString("rendered_profile") ?: BiliClient.profileKey()
         needForceInitialSidebarFocus = safeState == null
         binding = ActivityMainBinding.inflate(layoutInflater.cloneInUserScale(this))
         setContentView(binding.root)
@@ -192,7 +189,6 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
 
         refreshSidebarUser()
         showFirstLaunchDisclaimerIfNeeded()
-        maybeStartAutoUpdateCheck()
     }
 
     private fun resolveLaunchNavId(): Int {
@@ -219,11 +215,12 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
             }
         }
         showLastCrashPromptIfNeeded()
-        showIjkKernelUpdatePromptIfNeeded()
-        showAutoUpdatePromptIfReady()
+        binding.root.post { maybeStartAutoUpdateCheck() }
     }
 
     override fun onPause() {
+        autoUpdateCheckJob?.cancel()
+        pendingAutoUpdate = null
         val focused = currentFocus
         pausedFocusedView = focused?.let { WeakReference(it) }
         pausedFocusWasInMain = focused != null && isInMainContainer(focused)
@@ -234,6 +231,7 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("rendered_profile", renderedProfile)
         currentRootNavId?.let { outState.putInt(STATE_KEY_ROOT_NAV_ID, it) }
     }
 
@@ -245,7 +243,10 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
+        if (hasFocus) {
+            Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
+            maybeStartAutoUpdateCheck()
+        }
     }
 
     private fun shouldStartDpadDownFocusGuard(focused: View?): Boolean {
@@ -258,7 +259,27 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
         return now - lastMainFocusAtMs <= 1_000L
     }
 
-    private fun syncSidebarNavState() {
+    internal fun syncSidebarNavState() {
+        val profile = BiliClient.profileKey()
+        if (renderedProfile != profile) {
+            val manager = supportFragmentManager
+            if (manager.isStateSaved) return
+            renderedProfile = profile
+            userInfoLoadJob?.cancel()
+            sidebarRequest?.cancel()
+            blbl.cat3399.core.image.ImageLoader.loadInto(binding.ivSidebarUser, null)
+            blbl.cat3399.core.image.ImageLoader.loadInto(userInfoOverlay.ivAvatar, null)
+            resetUserInfoUi()
+            lastMainFocusedView = null
+            pausedFocusedView = null
+            val target = currentRootNavId?.takeIf(::isValidRootNavId) ?: resolveLaunchNavId()
+            manager.popBackStackImmediate(null, FragmentManager.POP_BACK_STACK_INCLUSIVE)
+            val tx = manager.beginTransaction()
+            manager.fragments.filter { it.id == R.id.main_container }.forEach { tx.remove(it) }
+            tx.commitNow()
+            currentRootNavId = null
+            switchRoot(target, clearBackStack = false)
+        }
         launchNavId = resolveLaunchNavId()
         val currentValidNavId =
             (currentRootNavId?.takeIf { isValidRootNavId(it) }
@@ -389,10 +410,10 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (focused != null && isInMainContainer(focused)) {
-                        if (tryMoveDynamicVideoToFollowing(focused)) return true
                         if (focused.dispatchToAncestorDpadItemKeyHandler(event.keyCode, event)) {
                             return true
                         }
+                        if (tryMoveDynamicVideoToFollowing(focused)) return true
                         // If the current view can move LEFT within the main container (e.g. SearchFragment
                         // history/hot lists), don't steal the key event to enter the sidebar.
                         val next = focused.focusSearch(View.FOCUS_LEFT)
@@ -627,10 +648,12 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
     private fun loadUserInfo() {
         userInfoLoadJob?.cancel()
         userInfoOverlay.pbLoading.visibility = View.VISIBLE
+        val profile = BiliClient.profileKey()
         userInfoLoadJob =
             lifecycleScope.launch {
                 runCatching {
                     val nav = BiliApi.nav()
+                    if (profile != BiliClient.profileKey()) return@launch
                     val data = nav.optJSONObject("data")
                     val isLogin = data?.optBoolean("isLogin") ?: false
                     if (!isLogin) {
@@ -678,6 +701,7 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
                         userInfoOverlay.progressExp.visibility = View.GONE
                     }
                 }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException || profile != BiliClient.profileKey()) return@launch
                     AppLog.w("MainActivity", "loadUserInfo failed", it)
                     if (!isUserInfoOverlayVisible()) return@launch
                     userInfoOverlay.tvName.text = "加载失败"
@@ -885,8 +909,7 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
                 onDismiss = {
                     disclaimerPopup = null
                     if (!BiliClient.prefs.disclaimerAccepted && !isChangingConfigurations) finish()
-                    maybeStartAutoUpdateCheck()
-                    showIjkKernelUpdatePromptIfNeeded()
+                    binding.root.post { maybeStartAutoUpdateCheck() }
                 },
             )
     }
@@ -904,126 +927,80 @@ class MainActivity : BaseActivity(), SidebarFocusHost {
             AppPopup.confirm(
                 context = this,
                 title = "检测到上次异常退出",
-                message = "为了帮助开发者定位问题，请到「设置 - 关于应用」导出或上传日志。",
+                message = "可在「设置 → 关于应用」导出本机日志，查看上次退出前的异常信息。",
                 positiveText = "打开设置",
                 negativeText = "知道了",
                 onPositive = { startActivity(Intent(this, SettingsActivity::class.java)) },
                 onDismiss = {
                     crashPromptPopup = null
-                    showIjkKernelUpdatePromptIfNeeded()
+                    binding.root.post { showAutoUpdatePromptIfReady() }
                 },
             )
     }
 
-    private fun showIjkKernelUpdatePromptIfNeeded() {
-        if (ijkKernelPromptShown) {
-            showAutoUpdatePromptIfReady()
-            return
-        }
-        if (!BiliClient.prefs.disclaimerAccepted) return
-        if (BiliClient.prefs.playerEngineKind != AppPrefs.PLAYER_ENGINE_IJK) {
-            showAutoUpdatePromptIfReady()
-            return
-        }
-        if (disclaimerPopup?.isShowing == true) return
-        if (crashPromptPopup?.isShowing == true) return
-        if (ijkKernelPromptPopup?.isShowing == true) return
-
-        val status = IjkPlayerPlugin.status(this)
-        val (title, message) =
-            when (status) {
-                IjkPlayerPlugin.InstallStatus.NeedsUpdate ->
-                    "播放器内核需要更新" to "当前默认播放器内核是 IjkPlayer，本地内核不是当前应用要求的最新版。更新前不会加载旧 IjkPlayer 内核。"
-
-                IjkPlayerPlugin.InstallStatus.NotInstalled ->
-                    "播放器内核未安装" to "当前默认播放器内核是 IjkPlayer，需要先下载播放器内核。"
-
-                else -> {
-                    showAutoUpdatePromptIfReady()
-                    return
-                }
-            }
-
-        ijkKernelPromptShown = true
-        ijkKernelPromptPopup =
-            AppPopup.confirm(
-                context = this,
-                title = title,
-                message = message,
-                positiveText = if (status == IjkPlayerPlugin.InstallStatus.NotInstalled) "下载内核" else "更新内核",
-                negativeText = "稍后",
-                onPositive = {
-                    IjkPlayerPluginUi.ensureInstalled(this) {}
-                },
-                onDismiss = {
-                    ijkKernelPromptPopup = null
-                    showAutoUpdatePromptIfReady()
-                },
-            )
-    }
-
-    private fun maybeStartAutoUpdateCheck() {
-        if (!BiliClient.prefs.disclaimerAccepted) return
+    private fun maybeStartAutoUpdateCheck(recheck: Boolean = false) {
+        if (isFinishing || isDestroyed || !hasWindowFocus() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (!ApkUpdater.enabled || !ApkUpdater.hasUpdateKey) return
+        if (!BiliClient.prefs.disclaimerAccepted || disclaimerPopup?.isShowing == true) return
         if (!BiliClient.prefs.autoUpdateCheckEnabled) return
-        if (autoUpdateCheckStarted || autoUpdateCheckJob?.isActive == true) return
+        if ((!recheck && autoUpdateCheckStarted) || autoUpdateCheckJob?.isActive == true) return
+
+        val navId = currentRootNavId ?: return
+        val source = currentRootFragment() ?: return
+        fun currentTab() = source.view?.findViewById<ViewPager2>(R.id.view_pager)?.currentItem
+        val tab = currentTab()
+        fun samePage() = currentRootNavId == navId && currentRootFragment() === source && source.isResumed && currentTab() == tab &&
+            supportFragmentManager.backStackEntryCount == 0 && source.childFragmentManager.backStackEntryCount == 0 &&
+            !isUserInfoOverlayVisible() && BiliClient.prefs.autoUpdateCheckEnabled
 
         autoUpdateCheckStarted = true
         autoUpdateCheckJob =
             lifecycleScope.launch {
                 try {
                     val update = ApkUpdater.fetchLatestUpdate()
-                    if (!ApkUpdater.isRemoteNewer(update.versionName, BuildConfig.VERSION_NAME)) return@launch
-                    if (BiliClient.prefs.autoUpdateIgnoredVersionName == update.versionName) return@launch
-                    pendingAutoUpdate = update
+                    if (!ApkUpdater.isRemoteNewer(update) || !samePage()) return@launch
+                    val checkedAt = SystemClock.elapsedRealtime()
+                    pendingAutoUpdate = {
+                        if (BiliClient.prefs.autoUpdateIgnoredVersionName != update.versionCode.toString()) {
+                            offerCheckedUpdate(
+                                update = update,
+                                checkedAtMs = checkedAt,
+                                samePage = ::samePage,
+                                recheck = { maybeStartAutoUpdateCheck(recheck = true) },
+                                download = { ApkUpdateFlow.startDownloadAndInstall(this@MainActivity, it) },
+                            )
+                        }
+                    }
                     showAutoUpdatePromptIfReady()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (t: Throwable) {
-                    AppLog.w("Update", "auto update check failed", t)
+                } catch (_: ApkUpdater.NoPublishedReleaseException) {
+                    return@launch
+                } catch (t: Exception) {
+                    AppLog.w("Update", "auto update check failed: ${t.javaClass.simpleName}")
                 }
             }
     }
 
     private fun showAutoUpdatePromptIfReady() {
-        if (!BiliClient.prefs.autoUpdateCheckEnabled) return
-        if (!BiliClient.prefs.disclaimerAccepted) return
-        if (disclaimerPopup?.isShowing == true) return
-        if (crashPromptPopup?.isShowing == true) return
-        if (ijkKernelPromptPopup?.isShowing == true) return
-        if (autoUpdatePromptPopup?.isShowing == true) return
-
-        val update = pendingAutoUpdate ?: return
-        if (!ApkUpdater.isRemoteNewer(update.versionName, BuildConfig.VERSION_NAME)) return
-        if (BiliClient.prefs.autoUpdateIgnoredVersionName == update.versionName) return
-        if (autoUpdatePromptShownVersion == update.versionName) return
-        autoUpdatePromptShownVersion = update.versionName
-
-        autoUpdatePromptPopup =
-            ApkUpdateFlow.showUpdatePrompt(
-                activity = this,
-                update = update,
-                onSkipVersion = { pendingAutoUpdate = null },
-                onDismiss = {
-                    autoUpdatePromptPopup = null
-                },
-            ) { selectedUpdate ->
-                ApkUpdateFlow.startDownloadAndInstall(
-                    activity = this,
-                    latestVersionHint = selectedUpdate.versionName,
-                    apkUrl = ApkUpdater.apkUrlFor(selectedUpdate.versionName),
-                )
-            }
+        if (disclaimerPopup?.isShowing == true || crashPromptPopup?.isShowing == true) return
+        val show = pendingAutoUpdate ?: return
+        pendingAutoUpdate = null
+        show()
     }
 
     private fun refreshSidebarUser() {
+        sidebarRequest?.cancel()
+        val profile = BiliClient.profileKey()
         val hasCookie = BiliClient.cookies.hasSessData()
         if (!hasCookie) {
             showLoggedOut()
             return
         }
-        lifecycleScope.launch {
+        sidebarRequest = lifecycleScope.launch {
             runCatching {
                 val nav = BiliApi.nav()
+                if (profile != BiliClient.profileKey()) return@launch
                 val data = nav.optJSONObject("data")
                 val isLogin = data?.optBoolean("isLogin") ?: false
                 val avatarUrl = data?.optString("face")?.takeIf { it.isNotBlank() }

@@ -6,7 +6,6 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
-import blbl.cat3399.core.emote.ReplyEmotePanelRepository
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.model.Danmaku
 import java.util.concurrent.atomic.AtomicLong
@@ -16,7 +15,23 @@ class DanmakuView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
-    private val player = DanmakuPlayer(this)
+    // Both worker threads belong to a real timeline. Attaching a hidden/empty view needs neither.
+    private var renderer: DanmakuPlayer? = null
+    private var detached = false
+
+    private fun rendererForData(): DanmakuPlayer? {
+        if (detached) return null
+        renderer?.let { return it }
+        return DanmakuPlayer(this).also { player ->
+            renderer = player
+            lastConfig = null
+            lastViewportW = -1
+            updateViewportIfNeeded()
+            player.setDebugEnabled(debugEnabled)
+            if (debugEnabled && isAttachedToWindow) startPerfLoggingIfNeeded()
+            if (lastRawPositionMs > 0L) player.seekTo(lastRawPositionMs)
+        }
+    }
 
     private var positionProvider: (() -> Long)? = null
     private var isPlayingProvider: (() -> Boolean)? = null
@@ -30,6 +45,7 @@ class DanmakuView @JvmOverloads constructor(
     private var lastRawPositionMs: Long = 0L
     private var lastPositionChangeUptimeMs: Long = 0L
 
+    private var invalidateAreaDirty = true
     @Volatile private var invalidateFull: Boolean = true
     @Volatile private var invalidateTopPx: Int = 0
     @Volatile private var invalidateBottomPx: Int = 0
@@ -105,10 +121,12 @@ class DanmakuView @JvmOverloads constructor(
         if (debugEnabled == enabled) return
         debugEnabled = enabled
         debugStats.reset()
-        player.setDebugEnabled(enabled)
+        renderer?.setDebugEnabled(enabled)
+        if (enabled && isAttachedToWindow && renderer != null) startPerfLoggingIfNeeded() else stopPerfLogging()
     }
 
-    fun getDebugStats(): DebugStats {
+    fun getDebugStats(): DebugStats? {
+        val player = renderer ?: return null
         val cfg = configProvider?.invoke() ?: defaultConfig()
         val snap = player.debugSnapshot()
         val p = player.debugState()
@@ -165,40 +183,56 @@ class DanmakuView @JvmOverloads constructor(
     }
 
     fun setDanmakus(list: List<Danmaku>) {
+        val player = (if (list.isEmpty()) renderer else rendererForData()) ?: return
         player.setDanmakus(list)
         invalidate()
     }
 
     fun appendDanmakus(list: List<Danmaku>, maxItems: Int = 0, alreadySorted: Boolean = false) {
         if (list.isEmpty()) return
+        val player = rendererForData() ?: return
         player.appendDanmakus(list, maxItems = maxItems, alreadySorted = alreadySorted)
         invalidate()
     }
 
     fun trimToTimeRange(minTimeMs: Long, maxTimeMs: Long) {
-        player.trimToTimeRange(minTimeMs, maxTimeMs)
+        renderer?.trimToTimeRange(minTimeMs, maxTimeMs) ?: return
         invalidate()
     }
 
     fun notifySeek(positionMs: Long) {
-        player.seekTo(positionMs)
         lastRawPositionMs = positionMs
         lastPositionChangeUptimeMs = SystemClock.uptimeMillis()
+        renderer?.seekTo(positionMs) ?: return
         invalidate()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        ReplyEmotePanelRepository.warmup(context)
+        detached = false
         updateViewportIfNeeded()
-        startPerfLoggingIfNeeded()
+        if (debugEnabled && renderer != null) startPerfLoggingIfNeeded()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         stopPerfLogging()
-        player.release()
+        detached = true
+        renderer?.release()
+        renderer = null
         debugStats.reset()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (!isAttachedToWindow) return
+        if (visibility != VISIBLE) {
+            stopPerfLogging()
+            renderer?.stop()
+        } else {
+            if (debugEnabled && renderer != null) startPerfLoggingIfNeeded()
+            invalidate()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -208,17 +242,22 @@ class DanmakuView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val player = renderer ?: return
 
         perfFramesSinceLog++
 
         val cfg = configProvider?.invoke() ?: defaultConfig()
         if (cfg != lastConfig) {
             lastConfig = cfg
+            invalidateAreaDirty = true
             player.updateConfig(cfg)
         }
 
         updateViewportIfNeeded()
-        updateInvalidateArea(cfg)
+        if (invalidateAreaDirty) {
+            updateInvalidateArea(cfg)
+            invalidateAreaDirty = false
+        }
 
         if (!cfg.enabled) {
             player.draw(
@@ -282,6 +321,7 @@ class DanmakuView @JvmOverloads constructor(
         playbackSpeed: Float = 1f,
         force: Boolean = false,
     ) {
+        val player = renderer ?: return
         val now = SystemClock.uptimeMillis()
         val lastAt = perfLastLogAtUptimeMs
         val due = lastAt == 0L || now - lastAt >= PERF_LOG_INTERVAL_MS
@@ -369,9 +409,8 @@ class DanmakuView @JvmOverloads constructor(
         val bottomInsetPx = viewportBottomInsetPx
         val safeTop = topInsetPx.coerceIn(0, h)
         val safeBottom = bottomInsetPx.coerceIn(0, h - safeTop)
-        val availableHeight = (h - safeTop - safeBottom).coerceAtLeast(0)
         val top = safeTop
-        val bottomRaw = safeTop + (availableHeight.toFloat() * cfg.area.coerceIn(0f, 1f)).toInt()
+        val bottomRaw = safeTop + cfg.usableHeight(h, safeTop, safeBottom, resources.displayMetrics)
         val bottom = bottomRaw.coerceIn(top, h)
         invalidateTopPx = top
         invalidateBottomPx = bottom
@@ -379,11 +418,13 @@ class DanmakuView @JvmOverloads constructor(
     }
 
     private fun updateViewportIfNeeded() {
+        val player = renderer ?: return
         val w = width.coerceAtLeast(0)
         val h = height.coerceAtLeast(0)
         val top = viewportTopInsetPx
         val bottom = viewportBottomInsetPx
         if (w == lastViewportW && h == lastViewportH && top == lastViewportTopInset && bottom == lastViewportBottomInset) return
+        invalidateAreaDirty = true
         lastViewportW = w
         lastViewportH = h
         lastViewportTopInset = top

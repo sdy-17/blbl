@@ -6,26 +6,17 @@ internal class RenderSnapshot(
     var items: Array<DanmakuItem?> = emptyArray()
         private set
 
-    var x: FloatArray = FloatArray(0)
-        private set
-
     var yTop: FloatArray = FloatArray(0)
-        private set
-
-    var textWidth: FloatArray = FloatArray(0)
         private set
 
     var count: Int = 0
     var pendingCount: Int = 0
-    var nextAtMs: Int? = null
 
     fun ensureCapacity(required: Int) {
         if (required <= items.size) return
         val cap = required.coerceAtLeast(items.size * 2 + 8)
         items = arrayOfNulls(cap)
-        x = FloatArray(cap)
         yTop = FloatArray(cap)
-        textWidth = FloatArray(cap)
     }
 
     fun clear() {
@@ -34,7 +25,6 @@ internal class RenderSnapshot(
         }
         count = 0
         pendingCount = 0
-        nextAtMs = null
         positionMs = 0L
     }
 

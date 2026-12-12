@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <group android:translateX="7" android:translateY="36">
+        <group android:scaleX="0.73" android:scaleY="0.73" android:pivotX="54" android:pivotY="54">
+            <path android:fillColor="#FF6699" android:pathData="M27,0 H81 C98,0 108,10 108,27 V81 C108,98 98,108 81,108 H27 C10,108 0,98 0,81 V27 C0,10 10,0 27,0 Z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M32,23 C28,19 33.5,13.5 37.5,17.5 L51,31 H40 Z M76,23 C80,19 74.5,13.5 70.5,17.5 L57,31 H68 Z M27,83 V85.5 C27,92 37,92 37,85.5 V83 Z M71,83 V85.5 C71,92 81,92 81,85.5 V83 Z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M31,30 H77 Q93,30 93,46 V69 Q93,85 77,85 H31 Q15,85 15,69 V46 Q15,30 31,30 Z M32,37 Q22,37 22,47 V68 Q22,78 32,78 H76 Q86,78 86,68 V47 Q86,37 76,37 Z" />
+            <group android:scaleX="0.82" android:scaleY="0.82" android:pivotX="54" android:pivotY="57.5">
+                <path android:fillColor="#FFFFFF" android:pathData="M42,39 Q37.5,39 37.5,43.5 V71.5 Q37.5,76 42,76 H56.5 C73,76 74,60 64,57 C73,51 68,39 55.5,39 Z M47,46.5 H54.5 C61,46.5 61,53.5 54.5,53.5 H47 Z M47,61 H56 C63,61 63,68.5 56,68.5 H47 Z" />
+            </group>
+        </group>
+    </group>
+    <group android:translateX="108" android:translateY="73">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,0 H15 C27,0 28,13 21,16 C30,19 28,34 15,34 H0 Z M7,6 V13 H14 C20,13 20,6 14,6 Z M7,19 V28 H15 C22,28 22,19 15,19 Z M31,10 H38 V34 H31 Z M30.5,3.5 A4,4 0,1 0,38.5,3.5 A4,4 0,1 0,30.5,3.5 M44,0 H51 V34 H44 Z M57,10 H64 V34 H57 Z M56.5,3.5 A4,4 0,1 0,64.5,3.5 A4,4 0,1 0,56.5,3.5" />
+        <path android:fillColor="#FF79A8" android:pathData="M72,0 H84 C107,0 107,34 84,34 H72 Z M79,6.5 V27.5 H84 C97,27.5 97,6.5 84,6.5 Z M129,24 H112 C112,29 119,31 124,27 L128,31 C122,38 105,35 105,22 C105,5 131,4 129,24 Z M112,19 H122 C121,13 113,13 112,19 Z M155,14 L150,18 C144,11 139,16 139,22 C139,28 145,32 150,26 L155,30 C148,39 132,35 132,22 C132,9 148,5 155,14 Z M160,0 H167 V19 L175,10 H184 L174,21 L185,34 H176 L169,25 L167,27 V34 H160 Z" />
+    </group>
+</vector>

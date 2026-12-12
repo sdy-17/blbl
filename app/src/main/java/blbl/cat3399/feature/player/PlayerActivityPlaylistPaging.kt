@@ -4,7 +4,9 @@ import androidx.lifecycle.lifecycleScope
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.ui.AppToast
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,7 +53,10 @@ internal fun PlayerActivity.ensurePlaylistIndexLoaded(
         return
     }
 
+    val token = autoResumeToken
+    val pauseCount = sleepTimer.pauseCount
     loadMorePlaylist(kind = kind) { appended ->
+        if (token != autoResumeToken || pauseCount != sleepTimer.pauseCount) return@loadMorePlaylist
         if (!appended) {
             onComplete(
                 when (kind) {
@@ -91,7 +96,7 @@ internal fun PlayerActivity.loadMorePlaylist(
     if (isPlaylistLoadMoreRunning(kind)) return
 
     val job =
-        lifecycleScope.launch {
+        lifecycleScope.launch(start = CoroutineStart.LAZY) {
             var appended = false
             try {
                 while (true) {
@@ -113,17 +118,19 @@ internal fun PlayerActivity.loadMorePlaylist(
                     AppToast.show(this@loadMorePlaylist, playlistLoadMoreFailureMessage(kind = kind, throwable = t))
                 }
             } finally {
-                when (kind) {
-                    PlayerVideoListKind.PAGE -> pageListLoadMoreJob = null
-                    PlayerVideoListKind.PARTS -> partsListLoadMoreJob = null
-                    PlayerVideoListKind.RECOMMEND -> Unit
+                // A cancelled fetch must not clear a replacement playlist's job or callbacks.
+                val owner = if (kind == PlayerVideoListKind.PAGE) pageListLoadMoreJob else partsListLoadMoreJob
+                if (owner != null && owner === coroutineContext[Job]) {
+                    if (kind == PlayerVideoListKind.PAGE) {
+                        pageListLoadMoreJob = null
+                        syncPagePlaylistToken()
+                    } else {
+                        partsListLoadMoreJob = null
+                    }
+                    val pending = ArrayList(callbacks)
+                    callbacks.clear()
+                    if (!owner.isCancelled) pending.forEach { it(appended) }
                 }
-                if (kind == PlayerVideoListKind.PAGE) {
-                    syncPagePlaylistToken()
-                }
-                val pending = ArrayList(callbacks)
-                callbacks.clear()
-                pending.forEach { it(appended) }
             }
         }
 
@@ -132,6 +139,7 @@ internal fun PlayerActivity.loadMorePlaylist(
         PlayerVideoListKind.PARTS -> partsListLoadMoreJob = job
         PlayerVideoListKind.RECOMMEND -> Unit
     }
+    job.start()
 }
 
 private fun PlayerActivity.applyPlaylistAppend(kind: PlayerVideoListKind, parsed: PlaylistParsed) {

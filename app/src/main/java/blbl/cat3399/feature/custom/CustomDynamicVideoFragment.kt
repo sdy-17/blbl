@@ -76,12 +76,12 @@ class CustomDynamicVideoFragment : Fragment(), RefreshKeyHandler, TabSwitchFocus
             val actionController =
                 VideoCardActionController(
                     context = requireContext(),
-                    scope = viewLifecycleOwner.lifecycleScope,
+                    scope = lifecycleScope,
                     dismissBehavior = VideoCardDismissBehavior.LocalNotInterested,
                     onOpenDetail = { _, pos -> openDetail(pos) },
                     onOpenUp = { card -> openUpDetailFromVideoCard(card) },
                     onCardRemoved = { stableKey ->
-                        _binding?.recycler?.removeVideoCardAndRestoreFocus(
+                        (_binding?.recycler).removeVideoCardAndRestoreFocus(
                             adapter = adapter,
                             stableKey = stableKey,
                             isAlive = { _binding != null && isResumed },
@@ -187,6 +187,7 @@ class CustomDynamicVideoFragment : Fragment(), RefreshKeyHandler, TabSwitchFocus
         dpadGridController = null
         viewportFillMonitor?.release()
         viewportFillMonitor = null
+        binding.recycler.adapter = null
         _binding = null
         super.onDestroyView()
     }
@@ -300,6 +301,8 @@ class CustomDynamicVideoFragment : Fragment(), RefreshKeyHandler, TabSwitchFocus
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (paging.snapshot().generation != startGeneration) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
                 AppLog.e("CustomDynamic", "load failed", t)
                 context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {
@@ -449,16 +452,19 @@ class CustomDynamicVideoFragment : Fragment(), RefreshKeyHandler, TabSwitchFocus
 
     private suspend fun fetchVisiblePage(offset: String?): FetchedPage {
         var currentOffset = offset
+        val visited = HashSet<String?>()
         while (true) {
+            visited.add(currentOffset)
             val page = BiliApi.dynamicAllVideo(offset = currentOffset)
             val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(page.items, loadedStableKeys)
-            if (visibleItems.isNotEmpty() || page.nextOffset == null || page.nextOffset == currentOffset || page.items.isEmpty()) {
+            val next = page.nextOffset?.takeIf { it !in visited && page.items.isNotEmpty() }
+            if (visibleItems.isNotEmpty() || next == null || visited.size >= 3) {
                 return FetchedPage(
                     items = visibleItems,
-                    nextOffset = page.nextOffset,
+                    nextOffset = next?.takeIf { visibleItems.isNotEmpty() },
                 )
             }
-            currentOffset = page.nextOffset
+            currentOffset = next
         }
     }
 

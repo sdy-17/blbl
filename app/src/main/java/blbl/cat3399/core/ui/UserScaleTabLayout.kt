@@ -57,14 +57,14 @@ class UserScaleTabLayout @JvmOverloads constructor(
         val a =
             context.obtainStyledAttributes(
                 attrs,
-                com.google.android.material.R.styleable.TabLayout,
+                R.styleable.UserScaleTabLayout,
                 defStyleAttr,
                 0,
             )
         tabTextAppearanceRes =
             try {
                 a.getResourceId(
-                    com.google.android.material.R.styleable.TabLayout_tabTextAppearance,
+                    R.styleable.UserScaleTabLayout_tabTextAppearance,
                     R.style.TextAppearance_Blbl_Tab,
                 )
             } finally {

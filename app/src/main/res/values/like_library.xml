@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="like_order_title">最近点赞排序</string>
+    <string name="like_empty">最近点赞暂无视频，按确认刷新</string>
+    <string name="like_private">点赞列表不可见，按确认重试</string>
+    <string name="like_refresh_failed">刷新失败，已保留最近点赞。可在上方重试。</string>
+</resources>

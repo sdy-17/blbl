@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>BiliDeck · 手机遥控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#0e141f;color:#fafbff}
+main{max-width:30rem;padding:calc(env(safe-area-inset-top,0px) + 5vh) 20px 32px;margin:auto}
+header,.time{display:flex;align-items:center;justify-content:space-between}b{color:#ff9fbe;letter-spacing:.08em}
+h1{font-size:1.8rem;letter-spacing:.03em;margin:1em 0 .2em}p,.time,small{color:#b7c6dc}
+button{background:#233144;color:inherit;cursor:pointer;min-height:54px;border:none;border-radius:15px;font:inherit;font-weight:600;padding:.5em;touch-action:manipulation}
+button:active{transform:scale(.96);background:#394b65}button:focus-visible{outline:3px solid white}
+button.primary,button[aria-pressed=true]{color:#260a17;background:#ff9fbe}
+#pair{width:100%;margin:1.3em 0}#leave{background:none;color:#c2d2e9;font-size:.95rem}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+#toggle{min-height:80px;font-size:1.25rem}.time{font-variant-numeric:tabular-nums}
+input{width:100%;height:42px;margin:0;accent-color:#ff9fbe;cursor:pointer}
+#rates{display:flex;gap:8px;flex-wrap:wrap}#rates button{flex:1;font-size:.93rem;min-width:19%;min-height:46px}
+#status{min-height:1.6em}strong{color:#ff9fbe;font-variant-numeric:tabular-nums;font-size:2.4rem;letter-spacing:.22em}
+h2{font-size:.95rem;color:#b7c6dc;font-weight:500;margin:1.5em 0 .65em}
+</style>
+<main>
+<header><b><svg aria-hidden="true" width="30" height="30" viewBox="0 0 108 108" style="vertical-align:middle;margin-right:8px" fill="#fff"><path fill="#FF6699" d="M27,0 H81 C98,0 108,10 108,27 V81 C108,98 98,108 81,108 H27 C10,108 0,98 0,81 V27 C0,10 10,0 27,0 Z"/><path d="M32,23 C28,19 33.5,13.5 37.5,17.5 L51,31 H40 Z M76,23 C80,19 74.5,13.5 70.5,17.5 L57,31 H68 Z M27,83 V85.5 C27,92 37,92 37,85.5 V83 Z M71,83 V85.5 C71,92 81,92 81,85.5 V83 Z"/><path d="M31,30 H77 Q93,30 93,46 V69 Q93,85 77,85 H31 Q15,85 15,69 V46 Q15,30 31,30 Z M32,37 Q22,37 22,47 V68 Q22,78 32,78 H76 Q86,78 86,68 V47 Q86,37 76,37 Z"/><path transform="translate(54 57.5) scale(.82) translate(-54 -57.5)" d="M42,39 Q37.5,39 37.5,43.5 V71.5 Q37.5,76 42,76 H56.5 C73,76 74,60 64,57 C73,51 68,39 55.5,39 Z M47,46.5 H54.5 C61,46.5 61,53.5 54.5,53.5 H47 Z M47,61 H56 C63,61 63,68.5 56,68.5 H47 Z"/></svg>BiliDeck &nbsp; / &nbsp; 点播</b><button hidden id="leave">断开连接</button></header>
+<h1>手机遥控</h1>
+<p id="status" role="status">请在电视和手机上核对配对码。</p>
+<section id="intro">
+<strong id="code"></strong>
+<button class="primary" id="pair">请求配对</button>
+<small>仅在可信的家庭网络使用。局域网通信未经加密。电视确认后可控制本次播放，最多连接 60 分钟。切到后台或退出电视播放页会断开连接。</small>
+</section>
+<section id="panel" hidden>
+<input id="seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+<div class="time"><span id="position">00:00</span><span id="length">00:00</span></div>
+<div class="grid">
+<button data-cmd="BACK10">退 10 秒</button><button id="toggle" class="primary" data-cmd="PLAY">播放</button><button data-cmd="FORWARD10">进 10 秒</button>
+<button data-cmd="PREV">上一条</button><button data-cmd="REPLAY">从头播放</button><button data-cmd="NEXT">下一条</button>
+<button data-cmd="DANMAKU" id="dm">弹幕</button><button data-cmd="FORWARD30">进 30 秒</button><button data-cmd="rate:100">原速</button>
+</div>
+<h2>播放速度</h2><div id="rates"></div>
+</section>
+<noscript>请用支持 JavaScript 的浏览器重新扫码。</noscript>
+</main>
+<script nonce="__NONCE__">
+(function(){
+'use strict';
+var $=function(id){return document.getElementById(id)}, token='__KEY__', paired=false, ended=false;
+var requestBusy=false, timer, seq=0, rev=0, length=0, dragging=false, seekRev=0, fails=0;
+var queue=[], ready=false, seekLength=0, nextSend=0, dragCancelled=false;
+function clock(ms){
+ var sec=Math.floor(ms/1000), pad=function(x){return ('0'+x).slice(-2)};
+ return (sec>=3600?Math.floor(sec/3600)+':':'')+pad(Math.floor(sec/60)%60)+':'+pad(sec%60);
+}
+function stop(msg){
+ ended=true; queue=[]; clearTimeout(timer); $('intro').hidden=$('panel').hidden=$('leave').hidden=true;
+ $('status').textContent=msg;
+}
+function update(s){
+ if(s==='denied')return stop('此配对码已失效或已被使用。请在电视的「点播设置 → 手机遥控」断开旧连接，再重新扫码。');
+ if(s==='end')return stop('连接已断开。如需继续，请从电视重新扫码。');
+ var a=s.split('|');
+ if(a[0]==='wait'){
+   $('code').textContent=a[1]; $('status').textContent='配对码一致时，请在电视上选择「允许」。'; return;
+ }
+ if(a[0]!=='ok'){
+   if(s==='stale'||s==='busy'){
+     queue=queue.filter(function(c){return c==='close'});
+     if(dragging)dragCancelled=true; dragging=false; ready=false;
+     $('seek').disabled=true;
+     Array.prototype.forEach.call($('panel').querySelectorAll('button'),function(b){b.disabled=true});
+     if(!queue.length)queue.push('poll');
+   }
+   $('status').textContent=s==='busy'?'请先关闭电视上的面板或等待加载。':s==='slow'?'操作太快，请稍候。':'视频已切换，请重新操作。'; return;
+ }
+ var changed=paired&&rev!==Number(a[1]);
+ paired=true; rev=Number(a[1]); length=Number(a[3]); ready=a[7]==='1';
+ if(changed||!ready){
+   queue=queue.filter(function(c){return c==='close'});
+   if(dragging && !ready){dragging=false;dragCancelled=true}
+ }
+ $('intro').hidden=true; $('panel').hidden=false;
+ $('status').textContent=ready?'已连接 · 仅控制本次播放':'等待电视开始播放或关闭面板';
+ $('toggle').textContent=a[4]==='1'?'暂停':'播放';
+ $('toggle').dataset.cmd=a[4]==='1'?'PAUSE':'PLAY';
+ $('dm').textContent=a[6]==='1'?'弹幕 开':'弹幕 关';
+ $('dm').setAttribute('aria-pressed',a[6]==='1');
+ Array.prototype.forEach.call($('panel').querySelectorAll('button'),function(b){b.disabled=!ready});
+ $('seek').disabled=!ready||!length;
+ if(!dragging){
+   $('seek').value=length?Math.round(Number(a[2])*1000/length):0;
+   $('position').textContent=clock(Number(a[2]));
+ }
+ if(!dragging)$('length').textContent=length?clock(length):'--:--';
+ Array.prototype.forEach.call($('rates').children,function(b){b.setAttribute('aria-pressed',b.dataset.cmd==='rate:'+a[5])});
+}
+function send(command){
+ if(ended)return;
+ if(command==='close')queue=['close'];
+ else if(queue[0]!=='close'&&command!=='poll'){
+   if(queue.length<6)queue.push(command);
+   else $('status').textContent='操作较快，请等电视响应后再试。';
+ }
+ drain();
+}
+function drain(){
+ if(requestBusy||ended)return;
+ clearTimeout(timer);
+ var waiting=nextSend-Date.now();
+ if(queue.length&&queue[0]!=='close'&&waiting>0){
+   timer=setTimeout(drain,Math.min(180,waiting));return;
+ }
+ var command=queue.shift()||'poll';
+ requestBusy=true;
+ var req=new XMLHttpRequest();
+ req.open('POST',location.pathname);req.timeout=6500;
+ req.setRequestHeader('Content-Type','application/x-www-form-urlencoded');
+ req.onload=function(){fails=0; update(req.responseText)};
+ req.onerror=req.ontimeout=function(){
+   queue=queue.filter(function(c){return c==='close'});
+   if(command==='close'&&fails<2)queue=['close'];
+   if(++fails>=3)return stop('未能连接电视，请检查网络后重新扫码。');
+   $('status').textContent='连接中断，正在检查电视状态…';
+ };
+ req.onloadend=function(){
+   requestBusy=false;
+   if(ended)return;
+   if(command.indexOf('.')>=0)nextSend=Date.now()+150;
+   if(queue.length){drain();return}
+   if(!document.hidden)timer=setTimeout(function(){send('poll')},paired?3000:1200);
+ };
+ req.send('q='+encodeURIComponent(token+'.'+command));
+}
+function control(cmd,revision){
+ if(!ready)return;
+ send((++seq)+'.'+revision+'.'+cmd);
+}
+[50,75,100,125,150,175,200].forEach(function(n){
+ var b=document.createElement('button');b.textContent=(n/100)+'×';b.dataset.cmd='rate:'+n;$('rates').appendChild(b);
+});
+$('pair').onclick=function(){this.hidden=true;$('leave').hidden=false;send('pair')};
+$('leave').onclick=function(){send('close')};
+$('panel').onclick=function(e){var cmd=e.target.dataset.cmd;if(cmd)control(cmd,rev)};
+$('seek').oninput=function(){
+ if(!dragging){seekRev=rev;seekLength=length;dragCancelled=false}
+ dragging=true;$('position').textContent=clock(seekLength*this.value/1000);
+};
+$('seek').onchange=function(){if(!dragCancelled)control('seek:'+this.value,dragging?seekRev:rev);dragging=false;dragCancelled=false};
+$('seek').onpointercancel=function(){dragging=false;dragCancelled=true};
+document.addEventListener('visibilitychange',function(){
+ clearTimeout(timer);
+ if(document.hidden){
+   dragging=false; queue=queue.filter(function(c){return c==='close'});
+   if(queue.length)drain();
+ }else if(!$('leave').hidden)send('poll');
+});
+})();
+</script></html>

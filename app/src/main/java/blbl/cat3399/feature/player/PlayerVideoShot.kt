@@ -8,19 +8,21 @@ import android.util.LruCache
 import blbl.cat3399.core.api.video.VideoShotInfo
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
-import kotlinx.coroutines.Deferred
+import blbl.cat3399.core.image.imageDownloadLimit
+import blbl.cat3399.core.image.imageSampleSize
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
-import java.util.concurrent.ConcurrentHashMap
 
 internal data class VideoShot(
     val times: List<Int>,
-    val images: List<ByteArray>,
+    val images: List<String>,
     val imageCountX: Int,
     val imageCountY: Int,
     val fallbackAspectWidth: Int,
@@ -47,26 +49,9 @@ internal data class VideoShot(
                         .map { it.trim() }
                         .filter { it.isNotBlank() }
                         .map(::normalizeVideoShotUrl)
-                        .distinct()
 
                 if (normalizedImageUrls.isEmpty()) {
                     AppLog.w(TAG, "missing image urls")
-                    return@coroutineScope null
-                }
-
-                val images =
-                    normalizedImageUrls
-                        .map { imageUrl ->
-                            async(Dispatchers.IO) {
-                                runCatching { BiliClient.getBytes(imageUrl) }
-                                    .onFailure { t -> AppLog.w(TAG, "download videoshot image failed: ${imageUrl.takeLast(32)}", t) }
-                                    .getOrNull()
-                                    ?.takeIf { it.isNotEmpty() }
-                            }
-                        }.awaitAll()
-
-                if (images.any { it == null }) {
-                    AppLog.w(TAG, "download videoshot images failed: total=${images.size}")
                     return@coroutineScope null
                 }
 
@@ -87,8 +72,11 @@ internal data class VideoShot(
                                     }
                             val pvUrl = normalizeVideoShotUrl(pvData)
                             val timeBinary =
-                                runCatching { BiliClient.getBytes(pvUrl) }
-                                    .onFailure { t -> AppLog.w(TAG, "download videoshot pvdata failed", t) }
+                                runCatching { BiliClient.getBytes(pvUrl, noCookies = true, maxBytes = 512 * 1024) }
+                                    .onFailure { t ->
+                                        if (t is CancellationException) throw t
+                                        AppLog.w(TAG, "download videoshot pvdata failed")
+                                    }
                                     .getOrNull()
                                     ?.takeIf { it.isNotEmpty() }
                                     ?: run {
@@ -106,6 +94,7 @@ internal data class VideoShot(
                                     }
                                 }
                             }.onFailure { t ->
+                                if (t is CancellationException) throw t
                                 AppLog.w(TAG, "parse videoshot pvdata failed", t)
                                 return@coroutineScope null
                             }
@@ -119,11 +108,15 @@ internal data class VideoShot(
 
                 val x = videoShot.imgXLen.takeIf { it > 0 } ?: 10
                 val y = videoShot.imgYLen.takeIf { it > 0 } ?: 10
+                if (x.toLong() * y > Int.MAX_VALUE || (1 until times.size).any { times[it] < times[it - 1] }) {
+                    AppLog.w(TAG, "invalid preview grid or timeline")
+                    return@coroutineScope null
+                }
                 val fallbackAspectWidth = videoShot.imgXSize.takeIf { it > 0 } ?: 160
                 val fallbackAspectHeight = videoShot.imgYSize.takeIf { it > 0 } ?: 90
                 return@coroutineScope VideoShot(
                     times = times,
-                    images = images.filterNotNull(),
+                    images = normalizedImageUrls,
                     imageCountX = x,
                     imageCountY = y,
                     fallbackAspectWidth = fallbackAspectWidth,
@@ -174,9 +167,15 @@ internal data class VideoShot(
 }
 
 internal class VideoShotImageCache {
-    private val cacheLock = Any()
-    private val memoryCache = LruCache<Long, Bitmap>(48)
-    private val activeTasks = ConcurrentHashMap<Long, Deferred<Bitmap>>()
+    private val sheetLimit = imageDownloadLimit(Runtime.getRuntime().maxMemory())
+    private val sheets = SpriteSheetStore(sheetLimit) { url ->
+        BiliClient.getBytes(url, noCookies = true, maxBytes = sheetLimit)
+    }
+    private val decoderLock = Mutex()
+    private val memoryCache = object : LruCache<Long, Bitmap>(sheetLimit / 2) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = value.allocationByteCount
+    }
+    @Volatile private var closed = false
 
     companion object {
         private const val TAG = "VideoShotCache"
@@ -193,34 +192,26 @@ internal class VideoShotImageCache {
 
     suspend fun getOrDecodeFrame(
         imagesIndex: Int,
-        imageData: ByteArray,
+        imageUrl: String,
         imageIndex: Int,
         imageCountX: Int,
         imageCountY: Int,
-    ): Bitmap =
-        coroutineScope {
-            if (imageData.isEmpty()) throw IllegalStateException("empty videoshot image")
-            val key = frameCacheKey(imagesIndex, imageIndex)
-            synchronized(cacheLock) {
-                memoryCache.get(key)
-            }?.let { return@coroutineScope it }
-
-            val task =
-                activeTasks.getOrPut(key) {
-                    async(Dispatchers.IO) {
-                        val decoded = decodeFrameBitmap(imageData, imageIndex, imageCountX, imageCountY)
-                        synchronized(cacheLock) {
-                            memoryCache.put(key, decoded)
-                        }
-                        decoded
-                    }
-                }
-            try {
-                return@coroutineScope task.await()
-            } finally {
-                activeTasks.remove(key, task)
+    ): Bitmap {
+        val key = frameCacheKey(imagesIndex, imageIndex)
+        memoryCache.get(key)?.let { return it }
+        val imageData = sheets.load(imageUrl)
+        return decoderLock.withLock {
+            if (closed) throw CancellationException("Preview closed")
+            memoryCache.get(key)?.let { return@withLock it }
+            val frame = withContext(Dispatchers.Default) {
+                decodeFrameBitmap(imageData, imageIndex, imageCountX, imageCountY)
             }
+            synchronized(memoryCache) {
+                if (!closed) memoryCache.put(key, frame)
+            }
+            frame
         }
+    }
 
     @Suppress("DEPRECATION")
     private fun decodeFrameBitmap(
@@ -251,7 +242,10 @@ internal class VideoShotImageCache {
                     (left + cellWidth).coerceAtMost(decoder.width),
                     (top + cellHeight).coerceAtMost(decoder.height),
                 )
-            return decoder.decodeRegion(rect, bitmapOptions())
+            val options = bitmapOptions().apply {
+                inSampleSize = imageSampleSize(cellWidth, cellHeight, 640L * 360)
+            }
+            return decoder.decodeRegion(rect, options)
                 ?: throw IllegalStateException("decode videoshot frame failed: index=$safeImageIndex rect=$rect")
         } catch (t: Throwable) {
             AppLog.w(TAG, "decode videoshot frame failed: index=$imageIndex size=${imageData.size}", t)
@@ -262,13 +256,32 @@ internal class VideoShotImageCache {
     }
 
     fun clear() {
-        synchronized(cacheLock) {
+        sheets.close()
+        synchronized(memoryCache) {
+            closed = true
             memoryCache.evictAll()
         }
-        activeTasks.clear()
     }
 }
 
 internal data class SpriteFrame(
     val bitmap: Bitmap,
 )
+
+/** Ordered preview timestamps, resolving ties to the first frame as the scrubber moves. */
+internal fun closestPreviewIndex(times: List<Int>, target: Int): Int {
+    if (times.isEmpty()) return 0
+    fun lowerBound(value: Int): Int {
+        var lo = 0
+        var hi = times.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (times[mid] < value) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+    val next = lowerBound(target)
+    if (next == 0) return 0
+    if (next < times.size && times[next].toLong() - target < target.toLong() - times[next - 1]) return next
+    return lowerBound(times[next - 1])
+}

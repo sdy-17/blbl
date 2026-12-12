@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_find">查找设置 · 菜单键</string>
+    <string name="settings_find_title">查找设置</string>
+    <string name="settings_find_hint">输入设置名称或分类，如画质、字幕</string>
+    <string name="settings_find_empty">没找到匹配的设置，试试更短的关键词</string>
+    <string name="settings_find_frequent">常用设置</string>
+    <string name="settings_count">%1$d 项</string>
+    <string name="settings_position">%1$d / %2$d</string>
+    <string name="settings_enabled">已开启</string>
+    <string name="settings_disabled">已关闭</string>
+</resources>

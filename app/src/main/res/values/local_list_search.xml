@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_search_creator">查找 UP 主</string>
+    <string name="local_search_dynamic">搜索动态</string>
+    <string name="local_search_hint_creator">昵称、UID 或签名，多个词用空格隔开</string>
+    <string name="local_search_hint_dynamic">标题、@昵称、UID 或 AV/BV 号，空格分词</string>
+    <string name="local_search_range">已加载 %1$d 条</string>
+    <string name="local_search_title">%1$s · 仅搜索已加载的 %2$d 条</string>
+    <string name="local_search_result">匹配 %1$d / %2$d</string>
+    <string name="local_search_empty">无匹配 · 共 %1$d 条</string>
+    <string name="local_search_no_items">暂无内容</string>
+    <string name="local_search_busy">加载中…</string>
+    <string name="local_search_failure">加载失败</string>
+    <string name="local_search_more">继续加载</string>
+    <string name="local_search_more_short">更多</string>
+    <string name="local_search_more_label">%1$s，继续加载下一页</string>
+    <string name="local_search_retry">重试</string>
+    <string name="local_search_clear">清除</string>
+    <string name="local_search_apply">查找</string>
+    <string name="local_search_length">关键词最多 64 个字符</string>
+</resources>

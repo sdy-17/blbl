@@ -9,12 +9,14 @@ internal class VideoCommentRootPagingState {
         private set
 
     val items: ArrayList<VideoCommentItem> = ArrayList()
+    private val seen = HashSet<Long>()
 
     fun reset() {
         page = 1
         totalCount = -1
         endReached = false
         items.clear()
+        seen.clear()
     }
 
     fun beginReload() {
@@ -24,23 +26,21 @@ internal class VideoCommentRootPagingState {
     fun replace(pageData: VideoCommentRootPage) {
         totalCount = pageData.totalCount
         items.clear()
-        items.addAll(pageData.items)
+        seen.clear()
+        items.addAll(pageData.items.filter { seen.add(it.rpid) })
         endReached =
             pageData.items.isEmpty() ||
                 (totalCount >= 0 && items.size >= totalCount)
     }
 
-    fun append(nextPage: Int, pageData: VideoCommentRootPage): Boolean {
+    fun append(nextPage: Int, pageData: VideoCommentRootPage): List<VideoCommentItem> {
+        if (endReached || nextPage != page + 1) return emptyList()
         totalCount = pageData.totalCount
-        if (pageData.items.isEmpty()) {
-            endReached = true
-            return false
-        }
-
         page = nextPage
-        items.addAll(pageData.items)
-        endReached = totalCount >= 0 && items.size >= totalCount
-        return true
+        val fresh = pageData.items.filter { seen.add(it.rpid) }
+        items.addAll(fresh)
+        endReached = pageData.items.isEmpty() || (totalCount >= 0 && items.size >= totalCount)
+        return fresh
     }
 }
 
@@ -57,6 +57,7 @@ internal class VideoCommentThreadPagingState {
         private set
 
     val items: ArrayList<VideoCommentItem> = ArrayList()
+    private val seen = HashSet<Long>()
 
     fun reset() {
         rootRpid = 0L
@@ -65,6 +66,7 @@ internal class VideoCommentThreadPagingState {
         totalCount = -1
         endReached = false
         items.clear()
+        seen.clear()
     }
 
     fun open(rootRpid: Long) {
@@ -87,13 +89,18 @@ internal class VideoCommentThreadPagingState {
         totalCount = -1
         endReached = false
         items.clear()
+        seen.clear()
     }
 
     fun replace(pageData: VideoCommentThreadPage) {
         totalCount = pageData.totalCount
         items.clear()
-        pageData.rootItem?.let { items.add(it) }
-        items.addAll(pageData.replies)
+        seen.clear()
+        pageData.rootItem?.let {
+            items.add(it)
+            seen.add(it.rpid)
+        }
+        items.addAll(pageData.replies.filter { seen.add(it.rpid) })
 
         val loadedReplies = loadedReplyCount()
         endReached =
@@ -101,20 +108,17 @@ internal class VideoCommentThreadPagingState {
                 (totalCount >= 0 && loadedReplies >= totalCount)
     }
 
-    fun append(nextPage: Int, replies: List<VideoCommentItem>): Boolean {
-        if (replies.isEmpty()) {
-            endReached = true
-            return false
-        }
-
+    fun append(nextPage: Int, replies: List<VideoCommentItem>): List<VideoCommentItem> {
+        if (endReached || nextPage != page + 1) return emptyList()
         page = nextPage
-        items.addAll(replies)
-        endReached = totalCount >= 0 && loadedReplyCount() >= totalCount
-        return true
+        val fresh = replies.filter { seen.add(it.rpid) }
+        items.addAll(fresh)
+        endReached = replies.isEmpty() || (totalCount >= 0 && loadedReplyCount() >= totalCount)
+        return fresh
     }
 
     private fun loadedReplyCount(): Int {
-        val rootCount = if (items.firstOrNull()?.key?.startsWith("thread_root:") == true) 1 else 0
+        val rootCount = if (items.firstOrNull()?.isThreadRoot == true) 1 else 0
         return (items.size - rootCount).coerceAtLeast(0)
     }
 }

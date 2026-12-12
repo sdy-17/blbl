@@ -26,6 +26,14 @@ internal class DanmakuTimer {
     @Volatile
     private var lastPlaybackSpeed: Double = 1.0
 
+    private var framesSuspended = false
+
+    // A hidden view may never receive a paused frame. Wall time without frames says
+    // nothing about how long the video actually played or which speed was in effect.
+    fun suspendFrames() {
+        framesSuspended = true
+    }
+
     fun reset(
         positionMs: Long,
         nowNanos: Long,
@@ -33,6 +41,7 @@ internal class DanmakuTimer {
         isPlaying: Boolean,
         playbackSpeed: Float,
     ) {
+        framesSuspended = false
         lastFrameNanos = nowNanos
         smoothPositionMs = positionMs.coerceAtLeast(0L).toDouble()
         lastSeekSerial = seekSerial
@@ -53,9 +62,10 @@ internal class DanmakuTimer {
         val speed = normalizeSpeed(playbackSpeed)
         val lastNanos = lastFrameNanos
 
-        if (lastNanos == 0L || seekSerial != lastSeekSerial) {
+        if (lastNanos == 0L || seekSerial != lastSeekSerial || framesSuspended) {
+            val resumed = framesSuspended && seekSerial == lastSeekSerial
             reset(
-                positionMs = rawPositionMs,
+                positionMs = if (resumed) maxOf(currentPositionMs(), rawPositionMs) else rawPositionMs,
                 nowNanos = nowNanos,
                 seekSerial = seekSerial,
                 isPlaying = isPlaying,

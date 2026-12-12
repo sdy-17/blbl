@@ -8,6 +8,7 @@ import blbl.cat3399.core.image.ImageLoader
 import blbl.cat3399.core.image.ImageUrl
 import blbl.cat3399.core.model.FavFolder
 import blbl.cat3399.core.ui.cloneInUserScale
+import blbl.cat3399.core.ui.replaceRows
 import blbl.cat3399.databinding.ItemFavFolderBinding
 
 class FavFolderAdapter(
@@ -25,9 +26,7 @@ class FavFolderAdapter(
     }
 
     fun submit(list: List<FavFolder>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { it.mediaId }
     }
 
     override fun getItemId(position: Int): Long = items[position].mediaId
@@ -42,11 +41,18 @@ class FavFolderAdapter(
         return Vh(binding)
     }
 
+    override fun onViewRecycled(holder: Vh) {
+        holder.releaseImage()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: Vh, position: Int) = holder.bind(items[position], onClick)
 
     override fun getItemCount(): Int = items.size
 
     class Vh(private val binding: ItemFavFolderBinding) : RecyclerView.ViewHolder(binding.root) {
+        fun releaseImage() = ImageLoader.loadInto(binding.ivCover, null)
+
         fun bind(item: FavFolder, onClick: (position: Int, folder: FavFolder) -> Unit) {
             binding.tvTitle.text = item.title
             binding.tvCount.text = binding.root.context.getString(R.string.my_fav_item_count_fmt, item.mediaCount)

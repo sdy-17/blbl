@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
+import androidx.media3.common.Player
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.api.video.VideoDetail
 import blbl.cat3399.core.api.video.VideoPlayStream
@@ -26,39 +28,46 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import blbl.cat3399.core.api.BiliApiException
 import blbl.cat3399.core.prefs.AppPrefs
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
-private const val RISK_CONTROL_USER_HINT = "当前账号可能被风控,请尽量联系开发者!"
-private const val STARTUP_ENHANCEMENT_FIRST_FRAME_POLL_COUNT = 600
-private const val STARTUP_ENHANCEMENT_FIRST_FRAME_POLL_MS = 50L
+private const val RISK_CONTROL_USER_HINT = "当前请求可能受限，请稍后重试或在设置中检查验证状态"
+private const val STARTUP_SUBTITLE_GRACE_MS = 250L
 private val riskControlUserHintShown = AtomicBoolean(false)
 
-internal data class VodPageDuration(
-    val cid: Long,
-    val durationSec: Long,
-)
+// Intent extras belong to the first load only. Even a switch before playurl returns starts clean.
+internal data class PlaybackStartRequest(
+    val engineSwitchMs: Long = -1L,
+    val explicitMs: Long = -1L,
+    val historyMs: Long = -1L,
+    val playWhenReady: Boolean = true,
+    val restored: PlaybackSessionState? = null,
+) {
+    fun requestedPosition(durationMs: Long?): InitialResumePosition? {
+        if (engineSwitchMs >= 0L) return InitialResumePosition(engineSwitchMs, "engine_switch")
+        if (explicitMs < 0L) return null
+        // An out-of-range share link should restart the video, not immediately finish it.
+        val position = if (durationMs != null && durationMs > 0L && explicitMs >= durationMs) 0L else explicitMs
+        return InitialResumePosition(position, "explicit")
+    }
 
-internal fun resolveCurrentVodDurationMs(
-    viewDurationSec: Long?,
-    pageDurations: List<VodPageDuration>,
-    cid: Long,
-): Long? {
-    val pageDuration =
-        cid.takeIf { it > 0L }?.let { safeCid ->
-            pageDurations.firstOrNull { it.cid == safeCid }?.durationSec
-        }?.takeIf { it > 0L }
-    if (pageDuration != null) return pageDuration * 1000L
+    fun historyCandidate(cid: Long, epId: Long?, expectedCid: Long?, expectedEpId: Long?): ResumeCandidate? {
+        if (historyMs <= 0L || !resumeIntentMatchesCurrentMedia(cid, epId, expectedCid, expectedEpId)) return null
+        return ResumeCandidate(historyMs, RawTimeUnitHint.MILLIS_LIKELY, "intent")
+    }
+}
 
-    val onlyPageDuration = pageDurations.singleOrNull()?.durationSec?.takeIf { it > 0L }
-    if (onlyPageDuration != null) return onlyPageDuration * 1000L
-
-    if (pageDurations.size > 1) return null
-    return viewDurationSec?.takeIf { it > 0L }?.times(1000L)
+/** Never borrow another part's length or the total archive length to clamp a resume position. */
+internal fun resolveCurrentVodDurationMsFromDetail(detail: VideoDetail, cid: Long): Long? {
+    val pages = detail.pages
+    val page = if (cid > 0L) pages.firstOrNull { it.cid == cid } else pages.singleOrNull()
+    val seconds = page?.durationSec?.takeIf { it > 0 }?.toLong()
+        ?: if (pages.size > 1 || pages.isNotEmpty() && page == null) null else detail.durationSec
+    return seconds?.takeIf { it in 1..(Long.MAX_VALUE / 1000L) }?.times(1000L)
 }
 
 private suspend fun <T> runSuspendCatchingNonCancellation(block: suspend () -> T): Result<T> =
@@ -69,46 +78,42 @@ private suspend fun <T> runSuspendCatchingNonCancellation(block: suspend () -> T
         Result.failure(throwable)
     }
 
-private fun PlayerActivity.startPlaybackFailureMessage(throwable: Throwable): String {
-    val apiError = throwable as? BiliApiException
-    return when {
-        apiError?.apiCode == -404 -> "当前视频暂时无法播放（接口返回 -404）"
-        !throwable.message.isNullOrBlank() -> "加载播放信息失败：${throwable.message}"
-        else -> "加载播放信息失败：未知错误"
-    }
-}
-
-private fun PlayerActivity.finishAfterStartPlaybackFailure(throwable: Throwable) {
-    if (isFinishing || isDestroyed) return
-    if (handlePlayUrlErrorIfNeeded(throwable)) {
-        finish()
-        return
-    }
-    val popup = AppPopup.message(
-        context = this,
-        title = "播放失败",
-        message = startPlaybackFailureMessage(throwable),
-        positiveText = "返回",
-        onDismiss = { if (!isFinishing && !isDestroyed) finish() },
-    )
-    if (popup == null) {
-        AppLog.w("Player", "could not show startup failure dialog", throwable)
-        finish()
-    }
-}
-
-private fun resolveCurrentVodDurationMsFromDetail(detail: VideoDetail, cid: Long): Long? {
-    val pageDurations =
-        detail.pages.mapNotNull { page ->
-            val durationSec = page.durationSec?.toLong()?.takeIf { it > 0L } ?: return@mapNotNull null
-            VodPageDuration(cid = page.cid, durationSec = durationSec)
+private fun PlayerActivity.showStartupRecovery(
+    token: Int,
+    owner: String,
+    message: String,
+    action: String?,
+    retry: () -> Unit,
+) {
+    fun valid() = token == autoResumeToken && !isFinishing && !isDestroyed && !isChangingConfigurations
+    if (!valid()) return
+    var requested = false
+    val onDismiss = {
+        if (valid()) {
+            if (!requested || owner != BiliClient.profileKey()) {
+                finish()
+            } else {
+                // Let the old popup detach before a synchronous failure can open another.
+                binding.root.post {
+                    lifecycleScope.launch {
+                        lifecycle.withResumed {
+                            if (valid()) {
+                                if (owner == BiliClient.profileKey()) retry() else finish()
+                            }
+                        }
+                    }
+                }
+            }
         }
-    val viewDurationSec = detail.durationSec?.takeIf { it > 0L }
-    return resolveCurrentVodDurationMs(
-        viewDurationSec = viewDurationSec,
-        pageDurations = pageDurations,
-        cid = cid,
-    )
+        Unit
+    }
+    val popup = if (action == null) {
+        AppPopup.message(this, "播放失败", message, positiveText = "返回", onDismiss = onDismiss)
+    } else {
+        AppPopup.confirm(this, "播放失败", message, positiveText = action, negativeText = "返回",
+            onPositive = { requested = true }, onDismiss = onDismiss)
+    }
+    if (popup == null && valid()) finish()
 }
 
 private fun PlayerActivity.showPlaybackTitleHintIfFullscreen(rawTitle: String?): Boolean {
@@ -130,13 +135,9 @@ private suspend fun PlayerActivity.awaitFirstFrameForStartupEnhancements(
     playbackToken: Int,
 ): Boolean {
     trace?.log("enhance:awaitFirstFrame")
-    repeat(STARTUP_ENHANCEMENT_FIRST_FRAME_POLL_COUNT) {
-        if (playbackToken != autoResumeToken || player !== engine) return false
-        if (traceFirstFrameLogged) return true
-        delay(STARTUP_ENHANCEMENT_FIRST_FRAME_POLL_MS)
-    }
-    trace?.log("enhance:skip", "reason=first_frame_timeout")
-    return false
+    // Cancelled on media change or destruction. A paused start can render its first frame much later.
+    firstFrameSignal.await()
+    return playbackToken == autoResumeToken && player === engine && !isFinishing && !isDestroyed
 }
 
 private fun PlayerActivity.startPostFirstFrameEnhancements(
@@ -149,8 +150,17 @@ private fun PlayerActivity.startPostFirstFrameEnhancements(
     startupEnhancementJob =
         lifecycleScope.launch {
             try {
-                if (!awaitFirstFrameForStartupEnhancements(engine, playbackToken)) return@launch
+                if (!awaitFirstFrameForStartupEnhancements(engine, playbackToken)) {
+                    return@launch
+                }
+                // Nonessential requests should not compete with the manifest or the first segment.
+                maybeWarmUpAutoNextTarget()
+                launch { requestOnlineWatchingText(bvid, cid, playbackToken) }
+                val currentTimeline = timeline
                 trace?.log("enhance:start")
+                launch {
+                    currentTimeline.loadChapters(this@startPostFirstFrameEnhancements, bvid, cid)
+                }
                 val subtitleSkipReason =
                     when {
                         !engine.capabilities.subtitlesSupported -> "unsupported"
@@ -203,7 +213,10 @@ internal fun PlayerActivity.resetPlaybackStateForNewMedia(
     preservePartsList: Boolean,
 ) {
     cancelPlayUrlAutoRefresh(reason = "new_media")
-    traceFirstFrameLogged = false
+    firstFrameSignal = kotlinx.coroutines.CompletableDeferred()
+    subtitleBrowser.dismiss()
+    timeline = PlaybackTimeline()
+    timeline.draw(this)
     startupEnhancementJob?.cancel()
     startupEnhancementJob = null
     subtitleLoadJob?.cancel()
@@ -218,8 +231,16 @@ internal fun PlayerActivity.resetPlaybackStateForNewMedia(
     session = session.copy(actualQn = 0)
     session = session.copy(actualAudioId = 0)
     currentViewDurationMs = null
+    binding.tvTime.text = timeline.timeText(0L, 0L)
+    binding.tvSeekOsdTime.text = binding.tvTime.text
+    binding.seekProgress.progress = 0
+    binding.seekProgress.secondaryProgress = 0
+    binding.seekProgress.isEnabled = false
+    binding.progressPersistentBottom.progress = 0
+    binding.progressSeekOsd.progress = 0
+    binding.progressSeekOsd.secondaryProgress = 0
     debug.reset()
-    clearKeySeekPending()
+    cancelHeldPlaybackInput()
     cancelDeferredKeySeekPreview()
     holdScrubPreviewPosMs = null
     scrubbing = false
@@ -294,12 +315,6 @@ internal fun PlayerActivity.resetPlaybackStateForNewMedia(
     hideBottomCardPanel(finalizeOverlaySession = false)
     hideSponsorSubmitPanel(restorePlayback = false)
     menuRevealedPanelSessionActive = false
-    val commentViews = binding.videoCommentsPanelContent()
-    commentViews.recyclerComments.visibility = View.VISIBLE
-    commentViews.recyclerCommentThread.visibility = View.GONE
-    commentViews.rowCommentSort.visibility = View.VISIBLE
-    commentViews.tvCommentsHint.visibility = View.GONE
-
     playbackConstraints = PlaybackConstraints()
     decodeFallbackAttemptCount = 0
     lastPickedDash = null
@@ -323,12 +338,9 @@ internal fun PlayerActivity.startPlayback(
     initialTitle: String?,
     startedFromList: PlayerVideoListKind? = null,
     showTitleHint: Boolean = false,
+    startRequest: PlaybackStartRequest = PlaybackStartRequest(),
 ) {
     val engine = player ?: return
-    val pendingSeekMs = pendingStartPositionMs
-    val pendingPlayWhenReady = pendingStartPlayWhenReady
-    pendingStartPositionMs = null
-    pendingStartPlayWhenReady = null
     val prevBvid = currentBvid.trim()
     val prevAid = currentAid?.takeIf { it > 0 }
     val safeBvid = bvid?.trim().orEmpty()
@@ -342,13 +354,27 @@ internal fun PlayerActivity.startPlayback(
     // A multi-part video's detail response already contains the metadata for its other pages.
     val knownDetail = currentVideoDetail?.takeIf { detail ->
         sameMedia && cidExtra != null && cidExtra != currentCid && detail.pages.any { it.cid == cidExtra }
-    }
+    } ?: if (epIdExtra == null && seasonIdExtra == null && !isPgcLikePlayback()) {
+        PlaybackDetailHandoff.take(safeBvid, safeAid, cidExtra)
+    } else null
     if (!sameMedia) {
         currentMainTitle = null
     }
 
+    if (currentCid > 0L && engine.playbackState != Player.STATE_IDLE && engine.playbackState != Player.STATE_ENDED) {
+        enqueueExitProgressReport(reason = "switch_media")
+    }
+    sleepTimer.startMedia(startRequest.restored)
+    streamReload.cancel()
+    requestedCid = cidExtra
+    activeStartRequest = startRequest
+    pendingPlayWhenReady = startRequest.playWhenReady
+    reloadAfterStartup = false
     cancelPendingAutoResume(reason = "new_media")
     autoResumeToken++
+    val startupToken = autoResumeToken
+    val ownerForStartup = BiliClient.profileKey()
+    progressGate.reset(ownerForStartup)
     autoResumeCancelledByUser = false
     clearAutoNextState(reason = "new_media", resetUserCancellation = true)
     cancelPendingAutoSkip(reason = "new_media", markIgnored = false)
@@ -359,6 +385,7 @@ internal fun PlayerActivity.startPlayback(
     autoSkipPending = null
     binding.seekProgress.clearSegments()
     binding.progressPersistentBottom.clearSegments()
+    binding.progressSeekOsd.clearSegments()
     autoSkipMarkersDirty = true
     autoSkipMarkersDurationMs = -1L
     autoSkipMarkersShown = false
@@ -393,7 +420,7 @@ internal fun PlayerActivity.startPlayback(
             },
     )
 
-    binding.tvOnline.text = "-人正在观看"
+    binding.tvOnline.text = getString(blbl.cat3399.R.string.player_online_count, "-")
     binding.tvViewCount.text = "-"
     binding.llViewMeta.visibility = View.VISIBLE
     binding.tvPubdate.text = ""
@@ -402,6 +429,7 @@ internal fun PlayerActivity.startPlayback(
         engine = engine,
         preservePartsList = startFromList == PlayerVideoListKind.PARTS,
     )
+    if (startRequest.restored != null) scheduleSleepTimer()
     updateTopTitleUi(placeholder = initialTitle)
     var titleHintShown = false
     if (showTitleHint) {
@@ -409,13 +437,12 @@ internal fun PlayerActivity.startPlayback(
     }
 
     updatePlaylistControls()
-    maybeWarmUpAutoNextTarget()
 
     val handler =
         playbackUncaughtHandler
             ?: CoroutineExceptionHandler { _, throwable ->
                 AppLog.e("Player", "uncaught", throwable)
-                AppToast.showLong(this@startPlayback, "播放失败：${throwable.message?.takeIf { it.isNotBlank() } ?: "未知错误"}")
+                AppToast.showLong(this@startPlayback, StartupProblem.from(throwable).message)
                 finish()
             }
 
@@ -423,7 +450,7 @@ internal fun PlayerActivity.startPlayback(
         lifecycleScope.launch(handler) {
             val startupJobs = mutableListOf<Job>()
             try {
-                trace?.log("view:start")
+                trace?.log(if (knownDetail == null) "view:start" else "view:reuse")
                 val detail =
                     knownDetail ?: withContext(Dispatchers.IO) {
                         if (safeBvid.isNotBlank()) BiliApi.videoDetail(safeBvid) else BiliApi.videoDetail(safeAid ?: 0L)
@@ -432,9 +459,7 @@ internal fun PlayerActivity.startPlayback(
                 trace?.log("view:done")
 
                 val bangumiRedirect = parseBangumiRedirectUrl(detail.redirectUrl.orEmpty())
-                val isAlreadyPgc =
-                    currentEpId != null ||
-                        pageListSource?.trim().orEmpty().startsWith("Bangumi:")
+                val isAlreadyPgc = isPgcLikePlayback()
                 if (bangumiRedirect != null && !isAlreadyPgc) {
                     startActivity(
                         Intent(this@startPlayback, BangumiDetailActivity::class.java)
@@ -477,7 +502,6 @@ internal fun PlayerActivity.startPlayback(
                 AppLog.i("Player", "start bvid=$resolvedBvid cid=$cid")
                 trace?.log("cid:resolved", "cid=$cid aid=${aid ?: -1} duration=${currentViewDurationMs ?: -1}ms")
 
-                requestOnlineWatchingText(bvid = resolvedBvid, cid = cid)
                 applyPerVideoPreferredQn(detail, cid = cid)
 
                 val playJob =
@@ -506,9 +530,7 @@ internal fun PlayerActivity.startPlayback(
                         titleHintShown = showPlaybackTitleHintIfFullscreen(initialTitle ?: currentMainTitle)
                     }
                 }
-                if (startFromList == PlayerVideoListKind.PAGE) {
-                    updatePageListIndexForCurrentMedia(bvid = resolvedBvid, aid = currentAid, cid = cid)
-                }
+                updatePageListIndexForCurrentMedia(bvid = resolvedBvid, aid = currentAid, cid = cid)
                 updatePlaylistControls()
                 if (bottomCardPanelKind != PlayerVideoListKind.RECOMMEND) {
                     refreshBottomCardPanelContent(requestFocus = false, preserveScrollPosition = true)
@@ -516,21 +538,29 @@ internal fun PlayerActivity.startPlayback(
                 refreshPlayerInfoPanelContent()
                 syncPlayerInfoPanelVisibility()
 
+                val dmGeneration = danmakuLoadGeneration
                 val dmJob =
                     async(Dispatchers.IO) {
                         trace?.log("danmakuMeta:start")
-                        prepareDanmakuMeta(cid, currentAid ?: aid, trace)
-                            .also { trace?.log("danmakuMeta:done", "segTotal=${it.segmentTotal} segMs=${it.segmentSizeMs}") }
+                        runSuspendCatchingNonCancellation {
+                            prepareDanmakuMeta(cid, currentAid ?: aid, trace)
+                        }.onFailure { AppLog.w("Player", "startup danmaku unavailable", it) }.getOrNull()
                     }.also(startupJobs::add)
                 val subtitleSupported = engine.capabilities.subtitlesSupported
                 val subJob =
                     if (subtitleSupported && session.subtitleEnabled) {
-                        async(Dispatchers.IO) {
+                        async {
                             trace?.log("subtitle:start", "reason=start_enabled")
-                            prepareSubtitleConfig(detail, resolvedBvid, cid, currentAid, trace)
-                                .also { trace?.log("subtitle:done", "reason=start_enabled ok=${it != null}") }
+                            runSuspendCatchingNonCancellation {
+                                prepareSubtitleConfig(detail, resolvedBvid, cid, currentAid, trace)
+                            }.getOrElse {
+                                AppLog.w("Player", "startup subtitle load failed", it)
+                                PreparedSubtitles(emptyList(), null, retryable = true)
+                            }
+                        }.also {
+                            startupJobs.add(it)
+                            subtitleLoadJob = it
                         }
-                            .also(startupJobs::add)
                     } else {
                         null
                     }
@@ -543,31 +573,41 @@ internal fun PlayerActivity.startPlayback(
                     trace?.log("duration:playurl", "duration=${durationMs}ms")
                 }
                 showRiskControlBypassHintIfNeeded(playStream)
+                val savedLoop = startRequest.restored?.loop
+                if (savedLoop != null && !sleepTimer.overridesRepeat &&
+                    savedLoop.restore(timeline.loop, resolvedBvid, aid ?: currentAid, cid, currentEpId, currentViewDurationMs)
+                ) {
+                    timeline.draw(this@startPlayback)
+                    applyPlaybackMode(engine)
+                }
+                val requestedPosition = startRequest.requestedPosition(currentViewDurationMs)
                 val initialResume =
-                    if (pendingSeekMs == null) {
+                    if (requestedPosition == null) {
                         resolveInitialAutoResume(
                             playStream = playStream,
                             bvid = resolvedBvid,
                             cid = cid,
                             playbackToken = autoResumeToken,
+                            intentCandidate = startRequest.historyCandidate(cid, currentEpId, cidExtra, epIdExtra),
                         )
                     } else {
                         null
                     }
-                val initialPositionMs = pendingSeekMs?.coerceAtLeast(0L) ?: initialResume?.positionMs
+                val initialPositionMs = requestedPosition?.positionMs ?: initialResume?.positionMs
                 trace?.log(
                     "player:initialPosition",
-                    "position=${initialPositionMs ?: -1L}ms source=${initialResume?.source ?: if (pendingSeekMs != null) "engine_switch" else "none"}",
+                    "position=${initialPositionMs ?: -1L}ms source=${requestedPosition?.source ?: initialResume?.source ?: "none"}",
                 )
                 lastAvailableQns = parseDashVideoQnList(playStream)
                 lastAvailableAudioIds = parseDashAudioIdList(playStream, constraints = playbackConstraints)
                 logPlayUrlTrackSummary(source = "start", stream = playStream, constraints = playbackConstraints)
-                if (subtitleSupported && session.subtitleEnabled) {
-                    trace?.log("subtitle:await", "reason=start_enabled")
-                    subtitleConfig = subJob?.await()
-                    trace?.log("subtitle:awaitDone", "reason=start_enabled ok=${subtitleConfig != null}")
-                    subtitleAvailabilityKnown = true
-                    subtitleAvailable = subtitleConfig != null
+                val preparedSubtitles = subJob?.let { job ->
+                    withTimeoutOrNull(STARTUP_SUBTITLE_GRACE_MS) { job.await() }
+                }
+                streamGate.awaitStart()
+                if (startupToken != autoResumeToken || player !== engine || isFinishing || isDestroyed) return@launch
+                if (preparedSubtitles != null) {
+                    applyPreparedSubtitles(preparedSubtitles)
                 } else if (!subtitleSupported) {
                     subtitleConfig = null
                     subtitleAvailabilityKnown = true
@@ -576,12 +616,16 @@ internal fun PlayerActivity.startPlayback(
                 (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
                 (engine as? ExoPlayerEngine)?.exoPlayer?.let { applySubtitleEnabled(it) }
 
+                val playRequested = pendingPlayWhenReady == true
                 trace?.log("player:setSource:start", "kind=${engine.kind.prefValue}")
                 if (engine.kind == PlayerEngineKind.IjkPlayer && playable !is Playable.Dash) {
                     startupJobs.forEach { it.cancel() }
-                    AppToast.showLong(this@startPlayback, "IjkPlayer 内核仅支持 DASH（音视频分离）流，请切回 ExoPlayer")
+                    showStartupRecovery(startupToken, ownerForStartup, "当前视频格式不支持 IjkPlayer，可用 ExoPlayer 播放。", "切换到 ExoPlayer") {
+                        restartForEngineSwitch(PlayerEngineKind.ExoPlayer)
+                    }
                     return@launch
                 }
+                pendingPlayWhenReady = null
                 when (playable) {
                     is Playable.Dash -> {
                         lastPickedDash = playable
@@ -635,12 +679,32 @@ internal fun PlayerActivity.startPlayback(
                         )
                     }
                 }
+                progressGate.installed(cid)
                 trace?.log("player:setSource:done")
                 schedulePlayUrlAutoRefresh(playable, reason = "start_playback")
                 trace?.log("player:prepare")
                 engine.prepare()
                 trace?.log("player:playWhenReady")
-                engine.playWhenReady = pendingPlayWhenReady ?: true
+                engine.playWhenReady = !sleepTimer.paused && playRequested
+                progressTicker.changed()
+                if (engine.isPlaying) progressGate.playing(cid)
+                if (reloadAfterStartup) {
+                    reloadAfterStartup = false
+                    reloadStream(keepPosition = true, reason = "setting_during_startup")
+                }
+                if (subJob != null && preparedSubtitles == null) {
+                    val playbackToken = autoResumeToken
+                    subtitleLoadJob = lifecycleScope.launch lateSubtitle@{
+                        val late = subJob.await()
+                        if (autoResumeToken != playbackToken || player !== engine || currentCid != cid) return@lateSubtitle
+                        if (!applyPreparedSubtitles(late)) return@lateSubtitle
+                        updateSubtitleButton()
+                        (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
+                        if (late.config != null && session.subtitleEnabled && engine.playbackState != Player.STATE_ENDED) {
+                            reloadStream(keepPosition = true, resetConstraints = false, reason = "late_subtitle")
+                        }
+                    }
+                }
                 updateSubtitleButton()
                 initialResume?.let { resume ->
                     scheduleInitialAutoResumeHint(
@@ -665,13 +729,34 @@ internal fun PlayerActivity.startPlayback(
                 trace?.log("danmakuMeta:await")
                 val dmMeta = dmJob.await()
                 trace?.log("danmakuMeta:awaitDone")
-                applyDanmakuMeta(dmMeta)
-                requestDanmakuSegmentsForPosition(engine.currentPosition.coerceAtLeast(0L), immediate = true)
+                if (dmMeta != null && dmGeneration == danmakuLoadGeneration) {
+                    applyDanmakuMeta(dmMeta)
+                    requestDanmakuSegmentsForPosition(engine.currentPosition.coerceAtLeast(0L), immediate = true)
+                }
             } catch (throwable: Throwable) {
-                if (throwable is CancellationException) return@launch
+                if (throwable is CancellationException) {
+                    return@launch
+                }
                 startupJobs.forEach { it.cancel() }
+                if (startupToken != autoResumeToken || isFinishing || isDestroyed) return@launch
                 AppLog.e("Player", "start failed", throwable)
-                finishAfterStartPlaybackFailure(throwable)
+                if (handlePlayUrlErrorIfNeeded(throwable) || ownerForStartup != BiliClient.profileKey()) {
+                    finish()
+                    return@launch
+                }
+                val requested = pendingPlayWhenReady ?: startRequest.playWhenReady
+                // Retain the pending position and pause intent when Android recreates the failure dialog.
+                pendingPlayWhenReady = requested
+                val problem = StartupProblem.from(throwable)
+                showStartupRecovery(startupToken, ownerForStartup, problem.message, "重试".takeIf { problem.retry }) {
+                    val controls = PlaybackSessionState(
+                        sleepTimer.option, sleepTimer.deadlineMs, sleepTimer.paused, startRequest.restored?.loop,
+                    )
+                    startPlayback(
+                        bvid, cidExtra, epIdExtra, aidExtra, seasonIdExtra, initialTitle, startedFromList, showTitleHint,
+                        startRequest.copy(playWhenReady = requested && !sleepTimer.paused, restored = controls),
+                    )
+                }
             }
         }
 }
@@ -683,14 +768,14 @@ internal fun PlayerActivity.updatePageListIndexForCurrentMedia(
 ) {
     val list = pageListItems
     if (list.isEmpty()) return
-    val idx = pickPlaylistIndexForCurrentMedia(list, bvid = bvid, aid = aid, cid = cid)
+    val idx = pickPlaylistIndexForCurrentMedia(list, bvid = bvid, aid = aid, cid = cid, epId = currentEpId)
     if (idx !in list.indices) return
     if (idx == pageListIndex) return
     pageListIndex = idx.coerceIn(0, list.lastIndex)
     pageListToken?.let { PlayerPlaylistStore.updateIndex(it, pageListIndex) }
 }
 
-internal suspend fun PlayerActivity.refreshPartsListFromDetail(detail: VideoDetail, bvid: String) {
+internal fun PlayerActivity.refreshPartsListFromDetail(detail: VideoDetail, bvid: String) {
     val safeBvid = bvid.trim()
     val aid = currentAid ?: detail.aid?.takeIf { it > 0 }
     val cid = currentCid.takeIf { it > 0 }
@@ -701,7 +786,7 @@ internal suspend fun PlayerActivity.refreshPartsListFromDetail(detail: VideoDeta
     if (isPgcLikePlayback()) {
         val existing = partsListItems
         if (existing.isNotEmpty()) {
-            val idx = pickPlaylistIndexForCurrentMedia(existing, bvid = safeBvid, aid = aid, cid = cid)
+            val idx = playingIndexIn(existing)
             if (idx in existing.indices) {
                 partsListIndex = idx
                 return
@@ -772,25 +857,37 @@ internal suspend fun PlayerActivity.refreshPartsListFromDetail(detail: VideoDeta
     }
 
     val safeMid = mid ?: return
-
-    val archivesPage =
-        withContext(Dispatchers.IO) {
-            runCatching { BiliApi.ugcSeasonArchives(mid = safeMid, seasonId = seasonId, pageSize = 200) }.getOrNull()
-        } ?: return
-
-    val parsedFromApi = parseVideoCardsToPlaylistParsed(archivesPage.items, ::videoCardToPlaylistItem)
-    val idxFromApi = pickPlaylistIndexForCurrentMedia(parsedFromApi.items, bvid = safeBvid, aid = aid, cid = cid)
-    if (idxFromApi >= 0) {
-        val totalFromApi = archivesPage.totalCount
-        val continuation =
-            buildUgcSeasonPartsContinuation(
-                seedCards = parsedFromApi.uiCards,
+    // A missing playlist is optional metadata and should never hold up the first frame.
+    partsListFetchJob?.cancel()
+    val token = ++partsListFetchToken
+    partsListFetchJob = lifecycleScope.launch {
+        try {
+            val (page, parsed) = withContext(Dispatchers.IO) {
+                val result = BiliApi.ugcSeasonArchives(mid = safeMid, seasonId = seasonId, pageSize = 200)
+                result to parseVideoCardsToPlaylistParsed(result.items, ::videoCardToPlaylistItem)
+            }
+            if (token != partsListFetchToken || currentBvid != safeBvid || currentCid != cid) return@launch
+            val index = playingIndexIn(parsed.items)
+            if (index < 0) return@launch
+            val continuation = buildUgcSeasonPartsContinuation(
+                seedCards = parsed.uiCards,
                 mid = safeMid,
                 seasonId = seasonId,
                 nextPage = 2,
-                hasMore = totalFromApi?.let { parsedFromApi.items.size < it } ?: (parsedFromApi.items.size >= 200),
+                hasMore = page.totalCount?.let { parsed.items.size < it } ?: (parsed.items.size >= 200),
             )
-        applyPartsList(parsed = parsedFromApi, index = idxFromApi, source = "UgcSeason", continuation = continuation)
+            applyPartsList(parsed = parsed, index = index, source = "UgcSeason", continuation = continuation)
+            updatePlaylistControls()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("Player", "UGC playlist unavailable", e)
+        } finally {
+            if (token == partsListFetchToken) {
+                partsListFetchJob = null
+                notifyPartsListPanelChanged()
+            }
+        }
     }
 }
 
@@ -846,13 +943,8 @@ private fun PlayerActivity.tryApplyPgcPartsListFromBangumiPageList(
     val items = pageListItems
     if (items.isEmpty()) return false
 
-    val idxFromCurrent = pickPlaylistIndexForCurrentMedia(items, bvid = requestBvid, aid = requestAid, cid = requestCid)
-    val idx =
-        when {
-            idxFromCurrent in items.indices -> idxFromCurrent
-            pageListIndex in items.indices -> pageListIndex
-            else -> 0
-        }
+    val idx = pickPlaylistIndexForCurrentMedia(items, requestBvid, requestAid, requestCid, currentEpId)
+    if (idx !in items.indices) return false
     val uiCards =
         pageListUiCards
             .takeIf { it.isNotEmpty() && it.size == items.size }
@@ -983,14 +1075,8 @@ private fun PlayerActivity.resolvePgcPartsListFromSeasonDetail(
     }
     if (items.isEmpty()) return null
 
-    val idxFromMedia = pickPlaylistIndexForCurrentMedia(items, bvid = requestBvid, aid = requestAid, cid = requestCid)
-    val idxFromEpId = requestEpId?.let { id -> items.indexOfFirst { it.epId == id } } ?: -1
-    val index =
-        when {
-            idxFromMedia in items.indices -> idxFromMedia
-            idxFromEpId in items.indices -> idxFromEpId
-            else -> 0
-        }
+    val index = pickPlaylistIndexForCurrentMedia(items, requestBvid, requestAid, requestCid, requestEpId)
+        .takeIf { it in items.indices } ?: return null
 
     return PgcPartsListResolved(
         seasonId = seasonId,
@@ -1083,7 +1169,11 @@ internal fun PlayerActivity.handlePlaybackEnded(engine: BlblPlayerEngine) {
     if (now - lastEndedActionAtMs < 350) return
     lastEndedActionAtMs = now
 
-    val mode = resolvedPlaybackMode()
+    val mode = autoPlaybackMode()
+    if (sleepTimer.option == SleepOption.NEXT && mode == AppPrefs.PLAYER_PLAYBACK_MODE_NONE) {
+        pauseForSleepTimerIfDue(ended = true, hasNext = false)
+        return
+    }
 
     when (mode) {
         AppPrefs.PLAYER_PLAYBACK_MODE_NONE -> Unit

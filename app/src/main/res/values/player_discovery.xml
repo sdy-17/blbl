@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subtitle_find_hint">搜索字幕</string>
+    <string name="subtitle_browser_loading">正在加载字幕…</string>
+    <string name="live_room_numbered">直播间 %1$d</string>
+    <string name="live_room_playing">当前 · %1$s</string>
+</resources>

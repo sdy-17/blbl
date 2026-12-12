@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "blbl-android"
+rootProject.name = "BiliDeck"
 include(":app")
 

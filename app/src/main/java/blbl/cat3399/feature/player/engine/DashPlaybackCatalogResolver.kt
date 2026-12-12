@@ -7,87 +7,81 @@ import blbl.cat3399.feature.player.DashAudioKind
 import blbl.cat3399.feature.player.DashSegmentBase
 import blbl.cat3399.feature.player.DashTrackInfo
 import blbl.cat3399.feature.player.Playable
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.InputStream
+import java.io.IOException
+import kotlin.coroutines.resume
 
 /** Normalizes Web/App DASH metadata before it enters the player engine. */
 internal object DashPlaybackCatalogResolver {
-    suspend fun resolve(playable: Playable.Dash): Playable.Dash {
-        val normalizedPlayable =
-            playable.copy(audioTrackInfo = normalizeAudioTrackInfo(playable.audioTrackInfo, playable.audioKind))
-        val missingVideoCount = normalizedPlayable.videoRepresentations.count { it.videoTrackInfo.segmentBase == null }
-        val missingAudio = normalizedPlayable.audioTrackInfo.segmentBase == null
-        if (missingVideoCount == 0 && !missingAudio) return normalizedPlayable
+    suspend fun resolve(playable: Playable.Dash, includeAlternatives: Boolean = true): Playable.Dash {
+        val normalized = playable.copy(audioTrackInfo = normalizeAudioTrackInfo(playable.audioTrackInfo, playable.audioKind))
+        val missingVideos = normalized.videoRepresentations.count { it.videoTrackInfo.segmentBase == null }
+        val missingAudio = normalized.audioTrackInfo.segmentBase == null
+        if (missingVideos == 0 && !missingAudio) return normalized
 
         val startedAtMs = android.os.SystemClock.elapsedRealtime()
+        val resolved = resolveIndexes(normalized, includeAlternatives, ::probeCandidates)
+        AppLog.i(
+            "QualitySwitch",
+            "catalog normalized missingVideo=$missingVideos resolvedVideo=${resolved.videoRepresentations.count { it.videoTrackInfo.segmentBase != null }} " +
+                "missingAudio=$missingAudio resolvedAudio=${resolved.audioTrackInfo.segmentBase != null} " +
+                "costMs=${android.os.SystemClock.elapsedRealtime() - startedAtMs}",
+        )
+        return resolved
+    }
+
+    internal suspend fun resolveIndexes(
+        playable: Playable.Dash,
+        includeAlternatives: Boolean,
+        probe: suspend (List<String>, VideoMediaRequestProfile) -> DashSegmentBase?,
+    ): Playable.Dash = coroutineScope {
         val semaphore = Semaphore(MAX_CONCURRENT_PROBES)
-        return coroutineScope {
-            val videoDeferred =
-                normalizedPlayable.videoRepresentations.map { representation ->
-                    async(Dispatchers.IO) {
-                        if (representation.videoTrackInfo.segmentBase != null) return@async representation
-                        val segmentBase =
-                            semaphore.withPermit {
-                                probeCandidates(
-                                    candidates = representation.videoUrlCandidates,
-                                    profile = representation.videoMediaRequestProfile,
-                                )
-                            }
-                        if (segmentBase == null) {
-                            AppLog.w(
-                                "QualitySwitch",
-                                "segment probe failed kind=video qn=${representation.qn} codecid=${representation.codecid}",
-                            )
-                            representation
-                        } else {
-                            representation.copy(videoTrackInfo = representation.videoTrackInfo.copy(segmentBase = segmentBase))
-                        }
-                    }
+        fun probeTrack(urls: List<String>, profile: VideoMediaRequestProfile, timeoutMs: Long) =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                // Include time spent waiting for a permit and trying alternate URLs in the budget.
+                withTimeoutOrNull(timeoutMs) {
+                    semaphore.withPermit { probe(urls, profile) }
                 }
+            }
 
-            val audioDeferred =
-                async(Dispatchers.IO) {
-                    if (!missingAudio) {
-                        return@async normalizedPlayable.audioTrackInfo.segmentBase
-                    }
-                    semaphore.withPermit {
-                        probeCandidates(
-                            candidates = normalizedPlayable.audioUrlCandidates,
-                            profile = normalizedPlayable.audioMediaRequestProfile,
-                        )
-                    }
-                }
-            val videos = videoDeferred.awaitAll()
-            val audioSegmentBase = audioDeferred.await()
-
-            val selectedVideo =
-                videos.firstOrNull { representation ->
-                    representation.qn == normalizedPlayable.qn &&
-                        representation.codecid == normalizedPlayable.codecid &&
-                        representation.videoUrl == normalizedPlayable.videoUrl
-                }
-                    ?: videos.firstOrNull { it.qn == normalizedPlayable.qn && it.codecid == normalizedPlayable.codecid }
-            val resolved =
-                normalizedPlayable.copy(
-                    videoTrackInfo = selectedVideo?.videoTrackInfo ?: normalizedPlayable.videoTrackInfo,
-                    audioTrackInfo = normalizedPlayable.audioTrackInfo.copy(segmentBase = audioSegmentBase),
-                    videoRepresentations = videos,
-                )
-            AppLog.i(
-                "QualitySwitch",
-                "catalog normalized missingVideo=$missingVideoCount resolvedVideo=${videos.count { it.videoTrackInfo.segmentBase != null }} " +
-                    "missingAudio=$missingAudio resolvedAudio=${audioSegmentBase != null} " +
-                    "costMs=${android.os.SystemClock.elapsedRealtime() - startedAtMs}",
-            )
-            resolved
+        val selected = playable.videoRepresentations.firstOrNull {
+            it.qn == playable.qn && it.codecid == playable.codecid && it.videoUrl == playable.videoUrl
         }
+        val videoProbe = if (playable.videoTrackInfo.segmentBase == null) {
+            probeTrack(playable.videoUrlCandidates, playable.videoMediaRequestProfile, SELECTED_PROBE_MS)
+        } else null
+        val audioProbe = if (playable.audioTrackInfo.segmentBase == null) {
+            probeTrack(playable.audioUrlCandidates, playable.audioMediaRequestProfile, SELECTED_PROBE_MS)
+        } else null
+
+        // The Ijk manifest only consumes the selected pair. Exo can fall back to a normal
+        // source if another representation is not ready in time for seamless switching.
+        val alternatives = playable.videoRepresentations.map { video ->
+            if (!includeAlternatives || video === selected || video.videoTrackInfo.segmentBase != null) null
+            else probeTrack(video.videoUrlCandidates, video.videoMediaRequestProfile, ALTERNATIVE_PROBE_MS)
+        }
+        val selectedInfo = playable.videoTrackInfo.let { it.copy(segmentBase = it.segmentBase ?: videoProbe?.await()) }
+        val audioInfo = playable.audioTrackInfo.let { it.copy(segmentBase = it.segmentBase ?: audioProbe?.await()) }
+        val videos = playable.videoRepresentations.mapIndexed { index, video ->
+            if (video === selected) video.copy(videoTrackInfo = selectedInfo)
+            else {
+                val result = alternatives[index]?.await()
+                if (result == null) video else video.copy(videoTrackInfo = video.videoTrackInfo.copy(segmentBase = result))
+            }
+        }
+        playable.copy(videoRepresentations = videos, videoTrackInfo = selectedInfo, audioTrackInfo = audioInfo)
     }
 
     private fun normalizeAudioTrackInfo(trackInfo: DashTrackInfo, audioKind: DashAudioKind): DashTrackInfo {
@@ -102,7 +96,7 @@ internal object DashPlaybackCatalogResolver {
         return trackInfo.copy(mimeType = normalizedMimeType, codecs = normalizedCodecs)
     }
 
-    private fun probeCandidates(
+    private suspend fun probeCandidates(
         candidates: List<String>,
         profile: VideoMediaRequestProfile,
     ): DashSegmentBase? {
@@ -119,21 +113,39 @@ internal object DashPlaybackCatalogResolver {
         return null
     }
 
-    private fun probeUrl(client: OkHttpClient, url: String, byteLimit: Int): DashSegmentBase? {
-        val request =
+    private suspend fun probeUrl(client: OkHttpClient, url: String, byteLimit: Int): DashSegmentBase? {
+        val request = try {
             Request.Builder()
                 .url(url)
                 .header("Range", "bytes=0-${byteLimit - 1}")
                 .header("Accept-Encoding", "identity")
                 .get()
                 .build()
-        return runCatching {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body ?: return@use null
-                parseSegmentBase(readAtMost(body.byteStream(), byteLimit))
-            }
-        }.getOrNull()
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use {
+                            if (!it.isSuccessful) return@use null
+                            val body = it.body ?: return@use null
+                            parseSegmentBase(readAtMost(body.byteStream(), byteLimit))
+                        }
+                    } catch (_: IOException) {
+                        null
+                    }
+                    continuation.resume(result)
+                }
+            })
+        }
     }
 
     private fun readAtMost(input: InputStream, limit: Int): ByteArray {
@@ -203,4 +215,6 @@ internal object DashPlaybackCatalogResolver {
 
     private val PROBE_BYTE_LIMITS = intArrayOf(64 * 1024, 256 * 1024)
     private const val MAX_CONCURRENT_PROBES = 4
+    private const val SELECTED_PROBE_MS = 700L
+    private const val ALTERNATIVE_PROBE_MS = 200L
 }

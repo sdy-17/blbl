@@ -2,8 +2,7 @@
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="?attr/blblPageBackdrop">
+    android:layout_height="match_parent">
 
     <ImageButton
         android:id="@+id/btn_back"
@@ -12,7 +11,7 @@
         android:layout_marginStart="12dp"
         android:layout_marginTop="10dp"
         android:background="?attr/blblFocusBgRound"
-        android:contentDescription="@string/search_backspace"
+        android:contentDescription="@string/action_back"
         android:focusable="true"
         android:padding="@dimen/sidebar_settings_padding"
         android:scaleType="fitCenter"
@@ -21,10 +20,120 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <TextView
+        android:id="@+id/tv_heading"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="20dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/player_btn_detail"
+        android:textColor="?attr/blblOnPageBackdrop"
+        android:textSize="19sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/btn_back"
+        app:layout_constraintEnd_toStartOf="@id/quick_actions"
+        app:layout_constraintStart_toEndOf="@id/btn_back"
+        app:layout_constraintTop_toTopOf="@id/btn_back" />
+
+    <LinearLayout
+        android:id="@+id/quick_actions"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="24dp"
+        android:orientation="horizontal"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/btn_back"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="@id/btn_back">
+
+        <TextView
+            android:id="@+id/btn_watch_later"
+            style="@style/LibraryControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:drawablePadding="6dp"
+            android:text="@string/my_tab_toview"
+            app:drawableStartCompat="@drawable/ic_video_card_watch_later"
+            app:drawableTint="?attr/blblOnPageBackdrop" />
+
+        <TextView
+            android:id="@+id/btn_quick"
+            style="@style/LibraryControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:text="@string/detail_quick" />
+
+        <TextView
+            android:id="@+id/btn_refresh"
+            style="@style/LibraryControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:text="@string/detail_refresh" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/detail_status"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/btn_back">
+
+        <ProgressBar
+            android:id="@+id/loading_indicator"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:indeterminateTint="?attr/blblAccent" />
+
+        <TextView
+            android:id="@+id/tv_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:text="@string/detail_loading"
+            android:textColor="?attr/blblOnPageBackdrop"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_retry_hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="@string/detail_loading_failed"
+            android:textColor="?attr/blblOnPageBackdropSecondary"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/btn_retry"
+            style="@style/LibraryControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:minWidth="128dp"
+            android:text="@string/detail_retry"
+            android:visibility="gone" />
+    </LinearLayout>
+
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipe_refresh"
         android:layout_width="0dp"
         android:layout_height="0dp"
+        android:layout_marginTop="6dp"
         android:background="@android:color/transparent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"

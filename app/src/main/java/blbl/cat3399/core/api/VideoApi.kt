@@ -82,13 +82,19 @@ internal object VideoApi {
     suspend fun toViewList(): List<VideoCard> {
         val url = "https://api.bilibili.com/x/v2/history/toview"
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
+        return withContext(Dispatchers.Default) { parseToViewList(json) }
+    }
+
+    internal fun parseToViewList(json: JSONObject): List<VideoCard> {
+        val code = json.optInt("code", -1)
         if (code != 0) {
             val msg = json.optString("message", json.optString("msg", ""))
             throw BiliApiException(apiCode = code, apiMessage = msg)
         }
-        val list = json.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
-        return withContext(Dispatchers.Default) { parseVideoCards(list) }
+        val list = checkNotNull(json.optJSONObject("data")) { "to_view_missing_data" }.libraryRows()
+        val cards = parseVideoCards(list)
+        check(cards.isNotEmpty() || list.length() == 0) { "to_view_invalid_cards" }
+        return cards
     }
 
     suspend fun toViewAdd(
@@ -213,19 +219,29 @@ internal object VideoApi {
                 mapOf("vmid" to mid.toString()),
             )
         val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val dataAny = json.opt("data")
-        val list =
-            when (dataAny) {
-                is JSONObject -> dataAny.optJSONArray("list") ?: JSONArray()
-                is JSONArray -> dataAny
-                else -> JSONArray()
+        return withContext(Dispatchers.Default) { parseSpaceLikeResponse(json) }
+    }
+
+    internal fun parseSpaceLikeResponse(json: JSONObject): List<VideoCard> {
+        val code = json.optInt("code", -1)
+        if (code != 0) throw BiliApiException(code, json.optString("message", json.optString("msg", "")))
+        // The API can return a bare array, a list wrapper or explicit null for an empty account.
+        val list = when (val data = json.opt("data")) {
+            is JSONArray -> data
+            is JSONObject -> data.optJSONArray("list") ?: run {
+                val total = data.optInt("total", -1)
+                if (data.isNull("list") && (total == 0 || data.has("list") && total < 0)) return emptyList()
+                error("space_like_video_invalid_list")
             }
-        return withContext(Dispatchers.Default) { parseVideoCards(list) }
+            JSONObject.NULL -> {
+                check(json.has("data")) { "space_like_video_missing_data" }
+                return emptyList()
+            }
+            else -> error("space_like_video_missing_data")
+        }
+        val cards = parseVideoCards(list)
+        check(list.length() == 0 || cards.isNotEmpty()) { "space_like_video_invalid_cards" }
+        return cards
     }
 
     suspend fun commentPage(
@@ -508,7 +524,18 @@ internal object VideoApi {
         }
     }
 
+    // Both endpoints use a fixed Cookie header and NO_COOKIES. Recheck the profile
+    // after capturing that header, including after a previous queued report suspended.
+    private fun progressHeaders(url: String, profile: String): Map<String, String> {
+        val headers = BiliApi.piliWebHeaders(targetUrl = url, includeCookie = true)
+        check(profile == BiliClient.profileKey() && !BiliClient.prefs.privateViewing) {
+            "playback_report_session_changed"
+        }
+        return headers
+    }
+
     suspend fun historyReport(
+        profile: String,
         aid: Long,
         cid: Long,
         progressSec: Long,
@@ -532,7 +559,7 @@ internal object VideoApi {
             BiliClient.postFormJson(
                 url,
                 form = form,
-                headers = BiliApi.piliWebHeaders(targetUrl = url, includeCookie = true),
+                headers = progressHeaders(url, profile),
                 noCookies = true,
             )
         val code = json.optInt("code", 0)
@@ -543,6 +570,7 @@ internal object VideoApi {
     }
 
     suspend fun webHeartbeat(
+        profile: String,
         aid: Long? = null,
         bvid: String? = null,
         cid: Long? = null,
@@ -582,7 +610,7 @@ internal object VideoApi {
             BiliClient.postFormJson(
                 url,
                 form = form,
-                headers = BiliApi.piliWebHeaders(targetUrl = url, includeCookie = true),
+                headers = progressHeaders(url, profile),
                 noCookies = true,
             )
         val code = json.optInt("code", 0)

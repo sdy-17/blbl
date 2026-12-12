@@ -23,6 +23,11 @@ class VideoShotPreviewView @JvmOverloads constructor(
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
+    init {
+        // The XML attribute is only read from Android 12, but the setter works on every supported TV.
+        clipToOutline = true
+    }
+
     private val srcRect = Rect()
     private val dstRect = Rect()
     private var aspectWidth = DEFAULT_CONTENT_WIDTH

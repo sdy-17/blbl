@@ -1,6 +1,5 @@
 package blbl.cat3399.feature.video.comment
 
-import android.graphics.Bitmap
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.RectF
@@ -10,7 +9,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
-import androidx.constraintlayout.widget.ConstraintLayout
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -25,7 +23,7 @@ internal class VideoCommentImageView
         var onNavigatePrevious: (() -> Unit)? = null
         var onNavigateNext: (() -> Unit)? = null
         var onBlankAreaTap: (() -> Unit)? = null
-        var onZoomStateChanged: ((Boolean) -> Unit)? = null
+        var onImageStateChanged: (() -> Unit)? = null
 
         private val drawMatrix = Matrix()
         private val contentRect = RectF()
@@ -66,14 +64,11 @@ internal class VideoCommentImageView
 
         init {
             scaleType = ScaleType.MATRIX
-            isClickable = true
         }
 
         fun isZoomed(): Boolean = zoomScale > MIN_SCALE + SCALE_EPSILON
 
-        fun setSourceDimensions(width: Int?, height: Int?) {
-            updateLayoutDimensionRatio(imageDimensionRatio(width = width, height = height))
-        }
+        fun hasImage(): Boolean = drawable?.let { it.intrinsicWidth > 0 && it.intrinsicHeight > 0 } == true
 
         fun resetViewport() {
             val wasZoomed = isZoomed()
@@ -91,10 +86,13 @@ internal class VideoCommentImageView
             if (isZoomed()) {
                 resetViewport()
             } else {
+                val source = drawable ?: return
+                val target = commentImageZoom(width, height, source.intrinsicWidth, source.intrinsicHeight)
                 setZoomAround(
-                    newScale = DPAD_TOGGLE_SCALE,
+                    newScale = target,
                     focusX = width / 2f,
-                    focusY = height / 2f,
+                    // Open a tall screenshot at the top so reading starts on its first line.
+                    focusY = if (target > 2f) 0f else height / 2f,
                 )
             }
         }
@@ -109,15 +107,9 @@ internal class VideoCommentImageView
 
         override fun setImageDrawable(drawable: Drawable?) {
             super.setImageDrawable(drawable)
-            scheduleViewportReset()
-        }
-
-        override fun setImageBitmap(bm: Bitmap?) {
-            super.setImageBitmap(bm)
-            if (bm != null) {
-                setSourceDimensions(width = bm.width, height = bm.height)
-            }
-            scheduleViewportReset()
+            // Also called by setImageBitmap. The initial layout runs updateMatrix via onSizeChanged.
+            if (width > 0 && height > 0) resetViewport()
+            onImageStateChanged?.invoke()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -205,13 +197,12 @@ internal class VideoCommentImageView
                         } else {
                             onNavigateNext?.invoke()
                         }
-                    } else if (isTap) {
-                        handleTap(x = x, y = y)
+                    } else if (isTap && !handleNavigationTap(x, y)) {
+                        performClick()
                     }
                     dragging = false
                     multiTouchActive = false
                     multiTouchGesture = false
-                    performClick()
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
@@ -224,27 +215,30 @@ internal class VideoCommentImageView
             return true
         }
 
-        override fun performClick(): Boolean = super.performClick()
+        override fun performClick(): Boolean = isEnabled && super.performClick()
 
-        private fun handleTap(x: Float, y: Float) {
+        private fun handleNavigationTap(x: Float, y: Float): Boolean {
+            if (!hasImage()) return false
+            if (!contentRect.contains(x, y)) {
+                onBlankAreaTap?.invoke()
+                return true
+            }
             if (!isZoomed()) {
-                val edgeWidth = width * EDGE_TAP_RATIO
+                val edgeWidth = contentRect.width() * EDGE_TAP_RATIO
                 when {
-                    x <= edgeWidth -> {
+                    x <= contentRect.left + edgeWidth && onNavigatePrevious != null -> {
                         onNavigatePrevious?.invoke()
-                        return
+                        return true
                     }
 
-                    x >= width - edgeWidth -> {
+                    x >= contentRect.right - edgeWidth && onNavigateNext != null -> {
                         onNavigateNext?.invoke()
-                        return
+                        return true
                     }
                 }
             }
 
-            if (!contentRect.contains(x, y)) {
-                onBlankAreaTap?.invoke()
-            }
+            return false
         }
 
         private fun panBy(deltaX: Float, deltaY: Float): Boolean {
@@ -259,7 +253,7 @@ internal class VideoCommentImageView
 
         private fun setZoomAround(newScale: Float, focusX: Float, focusY: Float) {
             if (!hasDrawableMetrics()) return
-            val clampedScale = newScale.coerceIn(MIN_SCALE, MAX_SCALE)
+            val clampedScale = newScale.coerceIn(MIN_SCALE, COMMENT_MAX_ZOOM)
             val oldScale = zoomScale
             if (abs(clampedScale - oldScale) < 0.0001f) return
 
@@ -322,28 +316,15 @@ internal class VideoCommentImageView
                 drawable.intrinsicHeight > 0
         }
 
-        private fun updateLayoutDimensionRatio(ratio: String?) {
-            val params = layoutParams as? ConstraintLayout.LayoutParams ?: return
-            if (params.dimensionRatio == ratio) return
-            params.dimensionRatio = ratio
-            layoutParams = params
-        }
-
         private fun notifyZoomStateIfChanged(previousZoomed: Boolean) {
             val currentZoomed = isZoomed()
             if (currentZoomed != previousZoomed) {
-                onZoomStateChanged?.invoke(currentZoomed)
+                onImageStateChanged?.invoke()
             }
-        }
-
-        private fun scheduleViewportReset() {
-            post { resetViewport() }
         }
 
         private companion object {
             private const val MIN_SCALE = 1f
-            private const val MAX_SCALE = 3f
-            private const val DPAD_TOGGLE_SCALE = 2f
             private const val SCALE_EPSILON = 0.01f
             private const val EDGE_TAP_RATIO = 0.2f
             private const val SWIPE_MIN_DP = 32f

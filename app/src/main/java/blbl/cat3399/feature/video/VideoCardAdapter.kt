@@ -2,7 +2,6 @@ package blbl.cat3399.feature.video
 
 import android.view.KeyEvent
 import android.view.LayoutInflater
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.MarginLayoutParams
@@ -14,10 +13,53 @@ import blbl.cat3399.core.image.ImageUrl
 import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.ui.DpadItemKeyHandler
 import blbl.cat3399.core.ui.cloneInUserScale
+import blbl.cat3399.core.ui.replaceRows
+import blbl.cat3399.core.ui.stableRowId
 import blbl.cat3399.core.ui.setDpadItemKeyHandler
 import blbl.cat3399.core.util.Format
 import blbl.cat3399.databinding.ItemVideoCardBinding
+import blbl.cat3399.databinding.ViewVideoCardActionsBinding
 import kotlin.math.roundToInt
+
+/** Single focus target per card. Touch opens the menu without arming any action. */
+internal class VideoCardMenu(private val count: Int) {
+    var key: String? = null
+        private set
+    var selection: Int? = null
+        private set
+
+    fun open(card: String, pointer: Boolean) {
+        if (card != key || pointer) selection = null
+        key = card
+        if (!pointer && selection == null) selection = 0
+    }
+
+    fun close() {
+        key = null
+        selection = null
+    }
+
+    /** An arrow beyond an edge returns control to the grid. */
+    fun move(right: Boolean): Boolean {
+        if (key == null) return false
+        val current = selection
+        val next = when {
+            current == null -> if (right) 0 else count - 1
+            right -> current + 1
+            else -> current - 1
+        }
+        if (next !in 0 until count) return false
+        selection = next
+        return true
+    }
+
+    /** The first OK after a touch long press highlights an action without executing it. */
+    fun confirm(): Int? {
+        val current = selection
+        if (key != null && current == null) selection = 0
+        return current
+    }
+}
 
 class VideoCardAdapter(
     private val onClick: (VideoCard, Int) -> Unit,
@@ -29,8 +71,7 @@ class VideoCardAdapter(
     private val isSelected: ((VideoCard, Int) -> Boolean)? = null,
 ) : RecyclerView.Adapter<VideoCardAdapter.Vh>() {
     private val items = ArrayList<VideoCard>()
-    private var expandedCardStableKey: String? = null
-    private var selectedActionIndex: Int = 0
+    private val menu = VideoCardMenu(ACTION_BUTTON_COUNT)
 
     private data class WatchProgressUi(
         val labelLeft: String,
@@ -40,11 +81,17 @@ class VideoCardAdapter(
 
     data class ActionOverlayUi(
         val actions: List<VideoCardQuickAction>,
-        val selectedIndex: Int,
+        val selectedIndex: Int?,
     )
 
     init {
         setHasStableIds(true)
+    }
+
+    internal var pickNumber: ((VideoCard) -> Int?)? = null
+
+    internal fun refreshPickNumbers() {
+        if (itemCount > 0) notifyItemRangeChanged(0, itemCount, PICK_NUMBER)
     }
 
     fun invalidateSizing() {
@@ -53,13 +100,8 @@ class VideoCardAdapter(
     }
 
     fun submit(list: List<VideoCard>) {
-        items.clear()
-        items.addAll(list)
-        if (expandedCardStableKey != null && items.none { stableKeyFor(it) == expandedCardStableKey }) {
-            expandedCardStableKey = null
-            selectedActionIndex = 0
-        }
-        notifyDataSetChanged()
+        if (menu.key != null && list.none { isOverlayExpanded(it) }) menu.close()
+        replaceRows(items, list, forceRebind = isSelected != null, key = ::stableKeyFor)
     }
 
     fun append(list: List<VideoCard>) {
@@ -85,14 +127,10 @@ class VideoCardAdapter(
     fun removeByStableKey(stableKey: String): Int {
         val index = items.indexOfFirst { stableKeyFor(it) == stableKey }
         if (index < 0) return -1
-        val removedKey = stableKeyFor(items[index])
         items.removeAt(index)
-        if (expandedCardStableKey == removedKey) {
-            expandedCardStableKey = null
-            selectedActionIndex = 0
-        }
+        if (menu.key == stableKey) menu.close()
         notifyItemRemoved(index)
-        if (index < items.size) {
+        if (isSelected != null && index < items.size) {
             notifyItemRangeChanged(index, items.size - index)
         }
         return index
@@ -101,7 +139,7 @@ class VideoCardAdapter(
     override fun getItemId(position: Int): Long {
         val item = items[position]
         val key = stableKeyFor(item)
-        return key.hashCode().toLong()
+        return key.stableRowId()
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Vh {
@@ -116,10 +154,11 @@ class VideoCardAdapter(
             fixedItemWidthDimenRes = fixedItemWidthDimenRes,
             fixedItemMarginDimenRes = fixedItemMarginDimenRes,
             onItemClick = ::handleItemClick,
-            onItemLongClick = ::handleItemLongClick,
+            onItemLongClick = if (actionDelegate != null || onLongClick != null) ::handleItemLongClick else null,
             onOverlayActionClick = ::handleOverlayActionClick,
             onItemFocusLost = ::handleItemFocusLost,
-            onOverlayActionSelect = ::updateSelectedActionIndex,
+            onOverlayArrow = ::moveSelection,
+            hasActions = actionDelegate != null,
             isOverlayExpanded = ::isOverlayExpanded,
         )
     }
@@ -131,33 +170,53 @@ class VideoCardAdapter(
             position = position,
             isSelected = isSelected,
             overlayUi = currentOverlayUi(item, position),
-            actionDelegate = actionDelegate,
         )
+        if (pickNumber != null || holder.hasPickNumber) holder.showPickNumber(pickNumber?.invoke(item))
+    }
+
+    override fun onBindViewHolder(holder: Vh, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isEmpty() || payloads.any { it != PICK_NUMBER && it != ACTION_SELECTION && it != ACTION_OVERLAY }) {
+            onBindViewHolder(holder, position)
+            return
+        }
+        val item = items[position]
+        if (PICK_NUMBER in payloads) holder.showPickNumber(pickNumber?.invoke(item))
+        if (ACTION_OVERLAY in payloads || ACTION_SELECTION in payloads) {
+            val overlay = currentOverlayUi(item, position)
+            if (ACTION_OVERLAY in payloads || overlay == null || !holder.updateActionSelection(item, overlay)) {
+                holder.bindActionOverlay(item, overlay)
+            }
+        }
+    }
+
+    override fun onViewRecycled(holder: Vh) {
+        holder.recycle()
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int = items.size
 
     private fun stableKeyFor(item: VideoCard): String = stableIdKey?.invoke(item) ?: item.stableKey()
 
-    private fun isOverlayExpanded(item: VideoCard): Boolean = expandedCardStableKey == stableKeyFor(item)
+    private fun isOverlayExpanded(item: VideoCard): Boolean = menu.key != null && menu.key == stableKeyFor(item)
 
     private fun handleItemClick(
         item: VideoCard,
         position: Int,
-        isRootFocused: Boolean,
+        fromRemote: Boolean,
     ) {
-        val overlayUi = currentOverlayUi(item = item, position = position)
-        if (overlayUi == null) {
+        if (!isOverlayExpanded(item)) {
+            collapseExpandedOverlay()
             onClick(item, position)
-            return
-        }
-
-        if (isRootFocused) {
-            val action = overlayUi.actions.getOrNull(overlayUi.selectedIndex) ?: return
+        } else if (!fromRemote) {
             collapseExpandedOverlay()
-            actionDelegate?.onActionSelected(item, position, action)
         } else {
-            collapseExpandedOverlay()
+            val index = menu.confirm()
+            if (index == null) {
+                notifySelectionChanged()
+            } else {
+                handleOverlayActionClick(item, position, index)
+            }
         }
     }
 
@@ -167,42 +226,23 @@ class VideoCardAdapter(
         isPointerLongClick: Boolean,
     ): Boolean {
         val delegate = actionDelegate ?: return onLongClick?.invoke(item, position) ?: false
-        return when (delegate.resolveLongPressAction(item, position)) {
+        val target = when (delegate.resolveLongPressAction(item, position)) {
             VideoCardConfiguredLongPressAction.MANUAL -> {
-                openOverlay(
-                    item = item,
-                    initialSelectedIndex = if (isPointerLongClick) NO_ACTION_SELECTED else 0,
-                )
+                val previous = menu.key
+                val key = stableKeyFor(item)
+                menu.open(key, pointer = isPointerLongClick)
+                if (previous != null && previous != key) notifyExpandedKeyChanged(previous)
+                notifyExpandedKeyChanged(key)
+                return true
             }
-
-            VideoCardConfiguredLongPressAction.WATCH_LATER -> {
-                delegate.manualActions(item, position)
-                    .firstOrNull { it.id == VideoCardQuickActionId.WATCH_LATER }
-                    ?.let { delegate.onActionSelected(item, position, it) }
-                true
-            }
-
-            VideoCardConfiguredLongPressAction.OPEN_DETAIL -> {
-                delegate.manualActions(item, position)
-                    .firstOrNull { it.id == VideoCardQuickActionId.OPEN_DETAIL }
-                    ?.let { delegate.onActionSelected(item, position, it) }
-                true
-            }
-
-            VideoCardConfiguredLongPressAction.OPEN_UP -> {
-                delegate.manualActions(item, position)
-                    .firstOrNull { it.id == VideoCardQuickActionId.OPEN_UP }
-                    ?.let { delegate.onActionSelected(item, position, it) }
-                true
-            }
-
-            VideoCardConfiguredLongPressAction.DISMISS -> {
-                delegate.manualActions(item, position)
-                    .firstOrNull { it.id == VideoCardQuickActionId.DISMISS }
-                    ?.let { delegate.onActionSelected(item, position, it) }
-                true
-            }
+            VideoCardConfiguredLongPressAction.WATCH_LATER -> VideoCardQuickActionId.WATCH_LATER
+            VideoCardConfiguredLongPressAction.OPEN_DETAIL -> VideoCardQuickActionId.OPEN_DETAIL
+            VideoCardConfiguredLongPressAction.OPEN_UP -> VideoCardQuickActionId.OPEN_UP
+            VideoCardConfiguredLongPressAction.DISMISS -> VideoCardQuickActionId.DISMISS
         }
+        delegate.manualActions(item, position).firstOrNull { it.id == target }
+            ?.let { delegate.onActionSelected(item, position, it) }
+        return true
     }
 
     private fun handleOverlayActionClick(
@@ -212,7 +252,6 @@ class VideoCardAdapter(
     ) {
         val overlayUi = currentOverlayUi(item = item, position = position) ?: return
         val action = overlayUi.actions.getOrNull(actionIndex) ?: return
-        updateSelectedActionIndex(actionIndex)
         collapseExpandedOverlay()
         actionDelegate?.onActionSelected(item, position, action)
     }
@@ -222,45 +261,30 @@ class VideoCardAdapter(
         collapseExpandedOverlay()
     }
 
-    private fun updateSelectedActionIndex(index: Int) {
-        val expandedKey = expandedCardStableKey ?: return
-        val targetIndex = index.coerceIn(0, ACTION_BUTTON_COUNT - 1)
-        if (selectedActionIndex == targetIndex) return
-        selectedActionIndex = targetIndex
-        notifyExpandedKeyChanged(expandedKey)
-    }
-
-    private fun openOverlay(
-        item: VideoCard,
-        initialSelectedIndex: Int,
-    ): Boolean {
-        val key = stableKeyFor(item)
-        if (expandedCardStableKey == key) {
-            if (selectedActionIndex == NO_ACTION_SELECTED && initialSelectedIndex != NO_ACTION_SELECTED) {
-                selectedActionIndex = initialSelectedIndex
-            }
-            notifyExpandedKeyChanged(key)
-            return true
+    private fun moveSelection(right: Boolean): Boolean {
+        if (!menu.move(right)) {
+            collapseExpandedOverlay()
+            return false
         }
-
-        val previousKey = expandedCardStableKey
-        expandedCardStableKey = key
-        selectedActionIndex = initialSelectedIndex
-        previousKey?.let(::notifyExpandedKeyChanged)
-        notifyExpandedKeyChanged(key)
+        notifySelectionChanged()
         return true
     }
 
+    private fun notifySelectionChanged() {
+        val key = menu.key ?: return
+        val position = items.indexOfFirst { stableKeyFor(it) == key }
+        if (position >= 0) notifyItemChanged(position, ACTION_SELECTION)
+    }
+
     private fun collapseExpandedOverlay() {
-        val key = expandedCardStableKey ?: return
-        expandedCardStableKey = null
-        selectedActionIndex = 0
+        val key = menu.key ?: return
+        menu.close()
         notifyExpandedKeyChanged(key)
     }
 
     private fun notifyExpandedKeyChanged(stableKey: String) {
         val index = items.indexOfFirst { stableKeyFor(it) == stableKey }
-        if (index >= 0) notifyItemChanged(index)
+        if (index >= 0) notifyItemChanged(index, ACTION_OVERLAY)
     }
 
     private fun currentOverlayUi(
@@ -272,12 +296,14 @@ class VideoCardAdapter(
         if (actions.size != ACTION_BUTTON_COUNT) return null
         return ActionOverlayUi(
             actions = actions,
-            selectedIndex = selectedActionIndex.takeIf { it in actions.indices } ?: NO_ACTION_SELECTED,
+            selectedIndex = menu.selection,
         )
     }
 
     companion object {
-        private const val NO_ACTION_SELECTED = -1
+        private const val PICK_NUMBER = "pick_number"
+        private const val ACTION_SELECTION = "card_action_selection"
+        private const val ACTION_OVERLAY = "card_action_overlay"
         private const val ACTION_BUTTON_COUNT = 4
     }
 
@@ -286,16 +312,107 @@ class VideoCardAdapter(
         private val fixedItemWidthDimenRes: Int?,
         private val fixedItemMarginDimenRes: Int?,
         private val onItemClick: (VideoCard, Int, Boolean) -> Unit,
-        private val onItemLongClick: (VideoCard, Int, Boolean) -> Boolean,
+        private val onItemLongClick: ((VideoCard, Int, Boolean) -> Boolean)?,
         private val onOverlayActionClick: (VideoCard, Int, Int) -> Unit,
         private val onItemFocusLost: (VideoCard) -> Unit,
-        private val onOverlayActionSelect: (Int) -> Unit,
+        private val onOverlayArrow: (Boolean) -> Boolean,
+        hasActions: Boolean,
         private val isOverlayExpanded: (VideoCard) -> Boolean,
     ) : RecyclerView.ViewHolder(binding.root) {
-        private var pointerDownForLongClick: Boolean = false
+        private var boundItem: VideoCard? = null
+        private var controls: ActionControls? = null
+
+        // Most cards never open this panel. Inflate once on demand and reuse it with the holder.
+        private inner class ActionControls {
+            val panel = ViewVideoCardActionsBinding.bind(binding.stubActions.inflate())
+            val buttons = with(panel) { listOf(btnActionWatchLater, btnActionDetail, btnActionUp, btnActionDismiss) }
+            val icons = with(panel) { listOf(ivActionWatchLater, ivActionDetail, ivActionUp, ivActionDismiss) }
+
+            init {
+                // The card keeps keyboard focus. Each button owns its click and accessible name.
+                buttons.forEachIndexed { index, button ->
+                    button.setOnClickListener {
+                        val item = boundItem ?: return@setOnClickListener
+                        val pos = bindingAdapterPosition
+                        if (pos != RecyclerView.NO_POSITION) onOverlayActionClick(item, pos, index)
+                    }
+                }
+            }
+        }
+
+        fun recycle() {
+            boundItem = null
+            binding.root.cancelPendingInputEvents()
+            ImageLoader.loadInto(binding.ivCover, null)
+        }
+
+        val hasPickNumber get() = binding.pickNumber.isVisible
+
+        fun showPickNumber(order: Int?) {
+            val label = binding.pickNumber
+            label.isVisible = order != null
+            label.text = order?.toString()
+            label.contentDescription = order?.let { label.context.getString(R.string.feed_number, it) }
+        }
+
+        fun updateActionSelection(item: VideoCard, overlay: ActionOverlayUi): Boolean {
+            val actions = controls?.takeIf { it.panel.root.isVisible } ?: return false
+            actions.buttons.forEachIndexed { index, button -> button.isSelected = overlay.selectedIndex == index }
+            val description = overlay.selectedIndex?.let { overlay.actions.getOrNull(it)?.contentDescription }
+                ?: binding.root.context.getString(R.string.video_card_choose_action)
+            binding.tvTitle.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            binding.tvTitle.text = binding.root.context.getString(R.string.video_card_action_title, description, item.title)
+            return true
+        }
 
         init {
-            applyFixedSizing()
+            binding.root.setOnClickListener { view ->
+                val item = boundItem ?: return@setOnClickListener
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) onItemClick(item, pos, view.isFocused && !view.isInTouchMode)
+            }
+            onItemLongClick?.let { longClick ->
+                binding.root.setOnLongClickListener { view ->
+                    val item = boundItem ?: return@setOnLongClickListener false
+                    val pos = bindingAdapterPosition
+                    pos != RecyclerView.NO_POSITION && longClick(item, pos, view.isInTouchMode)
+                }
+            }
+            if (hasActions) installMenuControls()
+        }
+
+        private fun installMenuControls() {
+            binding.root.onFocusChangeListener = View.OnFocusChangeListener { view, hasFocus ->
+                val item = boundItem ?: return@OnFocusChangeListener
+                if (!hasFocus && isOverlayExpanded(item)) {
+                    view.post {
+                        if (boundItem === item && bindingAdapterPosition != RecyclerView.NO_POSITION && !view.hasFocus() && !view.isInTouchMode) {
+                            onItemFocusLost(item)
+                        }
+                    }
+                }
+            }
+            binding.root.setDpadItemKeyHandler(
+                DpadItemKeyHandler { _, keyCode, event ->
+                    val item = boundItem ?: return@DpadItemKeyHandler false
+                    if (event.action != KeyEvent.ACTION_DOWN || !isOverlayExpanded(item)) return@DpadItemKeyHandler false
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> {
+                            onItemFocusLost(item)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT ->
+                            onOverlayArrow(keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            onItemFocusLost(item)
+                            false
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                            event.repeatCount > 0
+                        else -> false
+                    }
+                },
+            )
         }
 
         fun bind(
@@ -303,12 +420,38 @@ class VideoCardAdapter(
             position: Int,
             isSelected: ((VideoCard, Int) -> Boolean)?,
             overlayUi: ActionOverlayUi?,
-            actionDelegate: VideoCardActionDelegate?,
         ) {
+            if (boundItem != null && boundItem !== item) binding.root.cancelPendingInputEvents()
+            boundItem = item
             applyFixedSizing()
-
             binding.root.isSelected = isSelected?.invoke(item, position) == true
+            val isEpisodeStyleCard = item.coverLeftBottomText != null
+            val subtitleText =
+                item.pubDateText
+                    ?: if (item.ownerName.isBlank()) "" else "UP ${item.ownerName}"
+            binding.tvSubtitle.text = subtitleText
+            val pubDateText = item.pubDate?.let { Format.pubDateText(it) }.orEmpty()
+            binding.tvPubdate.text = pubDateText
+            val showSubtitleRow = !isEpisodeStyleCard && (subtitleText.isNotBlank() || pubDateText.isNotBlank())
+            binding.llSubtitle.isVisible = showSubtitleRow
+            binding.tvSubtitle.isVisible = showSubtitleRow && subtitleText.isNotBlank()
+            binding.tvPubdate.isVisible = showSubtitleRow && pubDateText.isNotBlank()
 
+            val accessBadgeText = item.accessBadgeText?.trim()?.takeIf { it.isNotBlank() }
+            binding.tvChargeBadge.isVisible = accessBadgeText != null || item.isChargingArc
+            binding.tvChargeBadge.text =
+                accessBadgeText
+                    ?: if (item.isChargingArc) {
+                        binding.root.context.getString(R.string.badge_charging)
+                    } else {
+                        ""
+                    }
+            ImageLoader.loadInto(binding.ivCover, ImageUrl.cover(item.coverUrl))
+
+            bindActionOverlay(item, overlayUi)
+        }
+
+        private fun bindCoverMetadata(item: VideoCard) {
             val watchProgressUi = buildWatchProgressUi(item)
             val coverLeftBottomText = item.coverLeftBottomText?.trim()
             val isEpisodeStyleCard = item.coverLeftBottomText != null
@@ -320,18 +463,6 @@ class VideoCardAdapter(
             binding.tvProgressTime.text = watchProgressUi?.labelRight.orEmpty()
             binding.progressWatch.isVisible = watchProgressUi != null
             binding.progressWatch.progress = watchProgressUi?.progressPermille ?: 0
-
-            binding.tvTitle.text = item.title
-            val subtitleText =
-                item.pubDateText
-                    ?: if (item.ownerName.isBlank()) "" else "UP ${item.ownerName}"
-            binding.tvSubtitle.text = subtitleText
-            val pubDateText = item.pubDate?.let { Format.pubDateText(it) }.orEmpty()
-            binding.tvPubdate.text = pubDateText
-            val showSubtitleRow = !isEpisodeStyleCard && (subtitleText.isNotBlank() || pubDateText.isNotBlank())
-            binding.llSubtitle.isVisible = showSubtitleRow
-            binding.tvSubtitle.isVisible = showSubtitleRow && subtitleText.isNotBlank()
-            binding.tvPubdate.isVisible = showSubtitleRow && pubDateText.isNotBlank()
 
             val showDuration = !isEpisodeStyleCard && watchProgressUi == null && item.durationSec > 0
             binding.tvDuration.isVisible = showDuration
@@ -349,55 +480,6 @@ class VideoCardAdapter(
             binding.tvDanmaku.isVisible = danmakuCount != null
             viewCount?.let { binding.tvView.text = Format.count(it) }
             danmakuCount?.let { binding.tvDanmaku.text = Format.count(it) }
-
-            val accessBadgeText = item.accessBadgeText?.trim()?.takeIf { it.isNotBlank() }
-            binding.tvChargeBadge.isVisible = accessBadgeText != null || item.isChargingArc
-            binding.tvChargeBadge.text =
-                accessBadgeText
-                    ?: if (item.isChargingArc) {
-                        binding.root.context.getString(R.string.badge_charging)
-                    } else {
-                        ""
-                    }
-            ImageLoader.loadInto(binding.ivCover, ImageUrl.cover(item.coverUrl))
-
-            applyOverlayTranslations()
-            bindActionOverlay(
-                item = item,
-                overlayUi = overlayUi,
-                actionDelegate = actionDelegate,
-            )
-
-            binding.root.setOnClickListener {
-                val pos = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: return@setOnClickListener
-                onItemClick(item, pos, binding.root.isFocused)
-            }
-
-            binding.root.setOnLongClickListener {
-                val pos = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: return@setOnLongClickListener false
-                onItemLongClick(item, pos, pointerDownForLongClick)
-            }
-
-            binding.root.setOnTouchListener { _, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> pointerDownForLongClick = true
-                    MotionEvent.ACTION_UP,
-                    MotionEvent.ACTION_CANCEL,
-                    -> pointerDownForLongClick = false
-                }
-                false
-            }
-
-            binding.root.onFocusChangeListener =
-                View.OnFocusChangeListener { _, hasFocus ->
-                    if (!hasFocus) {
-                        binding.root.post {
-                            if (bindingAdapterPosition != RecyclerView.NO_POSITION && !binding.root.hasFocus()) {
-                                onItemFocusLost(item)
-                            }
-                        }
-                    }
-                }
         }
 
         private fun applyFixedSizing() {
@@ -424,164 +506,28 @@ class VideoCardAdapter(
             }
         }
 
-        private fun applyOverlayTranslations() {
-            val res = binding.root.resources
-            val textMargin = res.getDimensionPixelSize(R.dimen.video_card_text_margin)
-            val padH = res.getDimensionPixelSize(R.dimen.video_card_duration_padding_h)
-            val padV = res.getDimensionPixelSize(R.dimen.video_card_duration_padding_v)
-
-            // "Closer to the left edge by 50%": the visible inset is (margin + inner padding),
-            // so shift left by 50% of that total inset (more noticeable than margin-only).
-            val insetX = textMargin + padH
-            val shiftX = -insetX * 0.5f
-            binding.llStats.translationX = shiftX
-            binding.tvProgressLeft.translationX = shiftX
-            binding.tvDuration.translationX = shiftX
-            binding.tvProgressTime.translationX = shiftX
-
-            // "Move down 20%": apply 20% of overlay height (and a tiny baseline from margin)
-            // so the change is visible across different UI scales.
-            fun applyShiftY() {
-                val overlayH =
-                    maxOf(
-                        maxOf(binding.llStats.height, binding.tvDuration.height),
-                        maxOf(binding.tvProgressLeft.height, binding.tvProgressTime.height),
-                    )
-                val shiftY = (textMargin + padV) * 0.2f + overlayH * 0.2f
-                binding.llStats.translationY = shiftY
-                binding.tvProgressLeft.translationY = shiftY
-                binding.tvDuration.translationY = shiftY
-                binding.tvProgressTime.translationY = shiftY
-            }
-
-            if (binding.llStats.height > 0 ||
-                binding.tvDuration.height > 0 ||
-                binding.tvProgressLeft.height > 0 ||
-                binding.tvProgressTime.height > 0
-            ) {
-                applyShiftY()
-            } else {
-                binding.root.post { applyShiftY() }
-            }
-        }
-
-        private fun bindActionOverlay(
-            item: VideoCard,
-            overlayUi: ActionOverlayUi?,
-            actionDelegate: VideoCardActionDelegate?,
-        ) {
-            val isExpanded = overlayUi != null
-            binding.vActionScrim.isVisible = isExpanded
-            binding.llActions.isVisible = isExpanded
-            if (isExpanded) {
-                binding.llStats.isVisible = false
-                binding.tvDuration.isVisible = false
-                binding.tvProgressLeft.isVisible = false
-                binding.tvProgressTime.isVisible = false
-                binding.progressWatch.isVisible = false
-                binding.tvCoverLeftBottom.isVisible = false
-            }
-
-            val actionButtons =
-                listOf(
-                    binding.btnActionWatchLater,
-                    binding.btnActionDetail,
-                    binding.btnActionUp,
-                    binding.btnActionDismiss,
-                )
-            val actionIcons =
-                listOf(
-                    binding.ivActionWatchLater,
-                    binding.ivActionDetail,
-                    binding.ivActionUp,
-                    binding.ivActionDismiss,
-                )
-
+        fun bindActionOverlay(item: VideoCard, overlayUi: ActionOverlayUi?) {
             if (overlayUi == null) {
-                actionButtons.forEach { it.isSelected = false }
-                binding.ivActionDismiss.contentDescription = binding.root.context.getString(R.string.video_card_action_not_interested)
-                binding.root.setDpadItemKeyHandler(null)
+                controls?.panel?.root?.isVisible = false
+                binding.tvTitle.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+                binding.tvTitle.text = item.title
+                bindCoverMetadata(item)
                 return
             }
 
+            binding.llStats.isVisible = false
+            binding.tvDuration.isVisible = false
+            binding.tvProgressLeft.isVisible = false
+            binding.tvProgressTime.isVisible = false
+            binding.progressWatch.isVisible = false
+            binding.tvCoverLeftBottom.isVisible = false
+            val actions = controls ?: ActionControls().also { controls = it }
+            actions.panel.root.isVisible = true
             overlayUi.actions.forEachIndexed { index, action ->
-                actionButtons[index].isSelected = overlayUi.selectedIndex == index
-                actionIcons[index].setImageResource(action.iconResId)
-                actionIcons[index].contentDescription = action.contentDescription
-                actionButtons[index].setOnClickListener {
-                    val pos = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: return@setOnClickListener
-                    onOverlayActionClick(item, pos, index)
-                }
+                actions.icons[index].setImageResource(action.iconResId)
+                actions.buttons[index].contentDescription = action.contentDescription
             }
-            actionButtons.forEachIndexed { index, button ->
-                button.isSelected = overlayUi.selectedIndex == index
-            }
-
-            binding.root.setDpadItemKeyHandler(
-                if (actionDelegate == null) {
-                    null
-                } else {
-                    DpadItemKeyHandler { _, keyCode, event ->
-                        if (!isOverlayExpanded(item)) return@DpadItemKeyHandler false
-                        when (keyCode) {
-                            KeyEvent.KEYCODE_BACK,
-                            KeyEvent.KEYCODE_ESCAPE,
-                            KeyEvent.KEYCODE_BUTTON_B,
-                            ->
-                                if (event.action == KeyEvent.ACTION_DOWN) {
-                                    onItemFocusLost(item)
-                                    true
-                                } else {
-                                    false
-                                }
-
-                            KeyEvent.KEYCODE_DPAD_LEFT ->
-                                if (event.action == KeyEvent.ACTION_DOWN) {
-                                    if (overlayUi.selectedIndex > 0) {
-                                        onOverlayActionSelect(overlayUi.selectedIndex - 1)
-                                        true
-                                    } else {
-                                        onItemFocusLost(item)
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-
-                            KeyEvent.KEYCODE_DPAD_RIGHT ->
-                                if (event.action == KeyEvent.ACTION_DOWN) {
-                                    if (overlayUi.selectedIndex < overlayUi.actions.lastIndex) {
-                                        onOverlayActionSelect(overlayUi.selectedIndex + 1)
-                                        true
-                                    } else {
-                                        onItemFocusLost(item)
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-
-                            KeyEvent.KEYCODE_DPAD_UP,
-                            KeyEvent.KEYCODE_DPAD_DOWN,
-                            ->
-                                if (event.action == KeyEvent.ACTION_DOWN) {
-                                    onItemFocusLost(item)
-                                    false
-                                } else {
-                                    false
-                                }
-
-                            KeyEvent.KEYCODE_DPAD_CENTER,
-                            KeyEvent.KEYCODE_ENTER,
-                            KeyEvent.KEYCODE_NUMPAD_ENTER,
-                            ->
-                                event.repeatCount > 0
-
-                            else -> false
-                        }
-                    }
-                },
-            )
+            updateActionSelection(item, overlayUi)
         }
 
         private fun buildWatchProgressUi(item: VideoCard): WatchProgressUi? {

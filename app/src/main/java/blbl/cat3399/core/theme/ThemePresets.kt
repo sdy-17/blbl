@@ -3,6 +3,7 @@ package blbl.cat3399.core.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.TypedValue
 import blbl.cat3399.R
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppPrefs
@@ -19,6 +20,13 @@ object ThemePresets {
         val spec = resolve(activity)
         activity.setTheme(spec.baseThemeRes)
         spec.overlayRes?.let { activity.theme.applyStyle(it, true) }
+
+        // The launcher can have a different theme from the user's current preset. Refresh the
+        // window before inflating content, even if the platform cached the launch background.
+        val background = TypedValue()
+        if (activity.theme.resolveAttribute(android.R.attr.windowBackground, background, true) && background.resourceId != 0) {
+            activity.window.setBackgroundDrawableResource(background.resourceId)
+        }
     }
 
     fun resolve(context: Context): Spec {
@@ -34,6 +42,7 @@ object ThemePresets {
             )
 
         return when (preset) {
+            AppPrefs.THEME_PRESET_OCEAN -> Spec(baseThemeRes = R.style.Theme_Blbl_Base_Ocean)
             AppPrefs.THEME_PRESET_TV_PINK ->
                 Spec(
                     baseThemeRes = R.style.Theme_Blbl_Base_PinkLight,

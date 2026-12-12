@@ -1,5 +1,7 @@
 package blbl.cat3399.feature.video
 
+import blbl.cat3399.core.ui.replaceRows
+import blbl.cat3399.core.ui.stableRowId
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
@@ -17,13 +19,12 @@ class VideoDetailPlaylistAdapter(
     }
 
     fun submit(list: List<PlayerPlaylistItem>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { itemKey(it) }
     }
 
-    override fun getItemId(position: Int): Long {
-        val item = items[position]
+    override fun getItemId(position: Int): Long = itemKey(items[position]).stableRowId()
+
+    private fun itemKey(item: PlayerPlaylistItem): String {
         val key =
             buildString {
                 append(item.bvid)
@@ -34,7 +35,7 @@ class VideoDetailPlaylistAdapter(
                 append('|')
                 append(item.title.orEmpty())
             }
-        return key.hashCode().toLong()
+        return key
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Vh {

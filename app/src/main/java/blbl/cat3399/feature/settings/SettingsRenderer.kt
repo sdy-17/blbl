@@ -6,8 +6,12 @@ import android.view.View
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.BuildConfig
+import blbl.cat3399.R
 import blbl.cat3399.core.net.BiliClient
+import blbl.cat3399.core.update.ApkUpdater
+import blbl.cat3399.core.prefs.AppPrefs
 import blbl.cat3399.core.ui.FocusTreeUtils
+import blbl.cat3399.core.ui.popup.PopupHost
 import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.databinding.ActivitySettingsBinding
 import blbl.cat3399.feature.player.AudioBalanceLevel
@@ -24,6 +28,37 @@ class SettingsRenderer(
 ) {
     private var focusListener: android.view.ViewTreeObserver.OnGlobalFocusChangeListener? = null
     private val deviceCodecSupportValue: String by lazy { SettingsText.hardDecoderSupportText() }
+    private val finder by lazy {
+        SettingsFinder(
+            sections.flatMapIndexed { index, section ->
+                buildEntriesForSection(section, titlesOnly = true).map { entry ->
+                    SettingsTarget(index, section, entry.id, entry.title)
+                }
+            },
+        )
+    }
+
+    fun showFinder() {
+        if (PopupHost.peek(activity)?.hasModalView() == true) return
+        finder.show(activity) { target ->
+            showSection(target.sectionIndex, keepScroll = false, focusId = target.id)
+        }
+    }
+
+    fun openSection(index: Int): Boolean {
+        if (index !in sections.indices) return true
+        if (index == state.currentSectionIndex) return focusActiveSectionContent()
+        showSection(index, keepScroll = false)
+        return focusActiveSectionContent()
+    }
+
+    private fun updatePosition(position: Int = RecyclerView.NO_POSITION) {
+        val count = rightAdapter.itemCount
+        val label =
+            if (position in 0 until count) activity.getString(R.string.settings_position, position + 1, count)
+            else activity.getString(R.string.settings_count, count)
+        if (binding.tvPosition.text != label) binding.tvPosition.text = label
+    }
 
     fun installFocusListener() {
         if (focusListener != null) return
@@ -31,13 +66,15 @@ class SettingsRenderer(
             android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
                 if (newFocus == null) return@OnGlobalFocusChangeListener
                 when {
-                    newFocus == binding.btnBack -> {
+                    newFocus == binding.btnBack || newFocus == binding.btnFind -> {
+                        updatePosition()
                         state.focusRequestToken++
                         state.pendingRestoreRightId = null
                         state.pendingRestoreBack = false
                     }
 
                     FocusTreeUtils.isDescendantOf(newFocus, binding.recyclerLeft) -> {
+                        updatePosition()
                         state.focusRequestToken++
                         state.pendingRestoreRightId = null
                         val holder = binding.recyclerLeft.findContainingViewHolder(newFocus) ?: return@OnGlobalFocusChangeListener
@@ -51,7 +88,9 @@ class SettingsRenderer(
                     FocusTreeUtils.isDescendantOf(newFocus, binding.recyclerRight) -> {
                         val itemView = binding.recyclerRight.findContainingItemView(newFocus) ?: newFocus
                         val id = itemView.tag as? SettingId
-                        if (id != null && rightAdapter.indexOfId(id) != RecyclerView.NO_POSITION) {
+                        val position = id?.let(rightAdapter::indexOfId) ?: RecyclerView.NO_POSITION
+                        if (id != null && position != RecyclerView.NO_POSITION) {
+                            updatePosition(position)
                             state.focusRequestToken++
                             state.rememberFocusedRightId(id)
                             state.pendingRestoreRightId = null
@@ -67,7 +106,9 @@ class SettingsRenderer(
     }
 
     fun showSection(index: Int, keepScroll: Boolean = index == state.currentSectionIndex, focusId: SettingId? = null) {
-        state.focusRequestToken++
+        val sectionName = sections.getOrNull(index) ?: return
+        val sectionChanged = index != state.currentSectionIndex
+        val entries = buildEntriesForSection(sectionName)
         val lm = binding.recyclerRight.layoutManager as? LinearLayoutManager
         val scrollAnchor =
             if (keepScroll && lm != null) {
@@ -90,21 +131,24 @@ class SettingsRenderer(
                 null
             }
 
-        state.currentSectionIndex = index
-        if (index in 0 until leftAdapter.itemCount) {
+        val changed = rightAdapter.submit(entries)
+        if (sectionChanged) {
+            state.currentSectionIndex = index
             state.lastFocusedLeftIndex = index
             leftAdapter.setSelected(index)
+            binding.tvSection.text = sectionName
+            updatePosition()
+            onSectionShown(sectionName)
         }
-        val sectionName = sections.getOrNull(index)
-        val entries = buildEntriesForSection(sectionName)
-        rightAdapter.submit(entries)
-        onSectionShown(sectionName.orEmpty())
-
-        state.pendingRestoreRightId = focusId
+        if (!changed && focusId == null) return
+        if (sectionChanged || focusId != null) {
+            state.focusRequestToken++
+            state.pendingRestoreRightId = focusId
+        }
         val token = ++state.sectionRenderToken
         binding.recyclerRight.post {
             if (token != state.sectionRenderToken) return@post
-            if (keepScroll && lm != null) {
+            if (changed && keepScroll && lm != null) {
                 scrollAnchor?.let { (position, offset) ->
                     lm.scrollToPositionWithOffset(position, offset)
                 }
@@ -122,17 +166,19 @@ class SettingsRenderer(
         showSection(
             state.currentSectionIndex,
             keepScroll = true,
-            focusId = state.lastFocusedRightIdForCurrentSection(),
+            focusId = state.lastFocusedRightIdForCurrentSection().takeIf { binding.recyclerRight.hasFocus() },
         )
     }
 
     fun ensureInitialFocus() {
-        if (activity.currentFocus != null) return
+        if (activity.currentFocus != null || PopupHost.peek(activity)?.hasModalView() == true) return
         if (restorePendingFocus()) return
         focusLeftAt(state.lastFocusedLeftIndex.coerceAtLeast(0))
     }
 
     fun restorePendingFocus(): Boolean {
+        // PopupHost removes its overlay after onRestoreFocus. Let it restore its captured view.
+        if (PopupHost.peek(activity)?.hasModalView() == true) return false
         if (state.pendingRestoreBack) {
             state.pendingRestoreBack = false
             binding.btnBack.requestFocus()
@@ -147,7 +193,7 @@ class SettingsRenderer(
         val currentFocus = activity.currentFocus
         if (currentFocus?.isAttachedToWindow == true) {
             when {
-                currentFocus == binding.btnBack -> return true
+                currentFocus == binding.btnBack || currentFocus == binding.btnFind -> return true
                 FocusTreeUtils.isDescendantOf(currentFocus, binding.recyclerLeft) -> return true
                 FocusTreeUtils.isDescendantOf(currentFocus, binding.recyclerRight) -> return true
             }
@@ -218,20 +264,29 @@ class SettingsRenderer(
         }
     }
 
-    private fun buildEntriesForSection(sectionName: String?): List<SettingEntry> {
+    private fun buildEntriesForSection(sectionName: String, titlesOnly: Boolean = false): List<SettingEntry> {
         val prefs = BiliClient.prefs
         return when (sectionName) {
             "通用设置" ->
                 listOf(
-                    SettingEntry(SettingId.ImageQuality, "图片质量", prefs.imageQuality, null),
+                    SettingEntry(SettingId.PerformanceMode, "性能模式", blbl.cat3399.core.prefs.PerformanceProfile.current(activity).label, null),
+                    SettingEntry(SettingId.RecommendationRules, "推荐内容过滤", "管理", "按 UP 主、关键词、时长和播放量筛选"),
+                    SettingEntry(SettingId.PrivateViewing, "暂停记录搜索和点播进度", prefs.privateViewing, "仅当前账号生效，仍使用登录状态访问内容"),
+                    SettingEntry(SettingId.ImageQuality, "图片质量", when (prefs.imageQuality) {
+                        "small" -> "小图"
+                        "large" -> "大图"
+                        else -> "中图"
+                    }, "影响列表封面和缩略图，独立于播放画质"),
+                    SettingEntry(SettingId.CoverCache, "缓存公共封面", prefs.coverCacheEnabled,
+                        "本机共享，最多 64 MB。暂停记录时不使用，关闭会清除已存的封面。"),
                     SettingEntry(SettingId.ThemePreset, "主题", SettingsText.themePresetText(prefs.themePreset), null),
                     SettingEntry(SettingId.ApiSource, "接口类别", SettingsText.apiSourceText(prefs.apiSource), null),
                     SettingEntry(SettingId.UserAgent, "User-Agent", prefs.userAgent.take(60), null),
-                    SettingEntry(SettingId.Ipv4OnlyEnabled, "仅使用 IPv4", if (prefs.ipv4OnlyEnabled) "开" else "关", null),
-                    SettingEntry(SettingId.GaiaVgate, "风控验证", gaiaVgateStatusText(), "播放被拦截后可在此手动完成人机验证"),
+                    SettingEntry(SettingId.Ipv4OnlyEnabled, "仅使用 IPv4", prefs.ipv4OnlyEnabled, null),
+                    SettingEntry(SettingId.GaiaVgate, "风控验证", if (titlesOnly) "" else gaiaVgateStatusText(), "播放被拦截后可在此手动完成人机验证"),
                     SettingEntry(SettingId.ClearCache, "清理缓存", cacheSizeText(), null),
                     SettingEntry(SettingId.ConfigTransfer, "导入/导出配置", "打开", null),
-                    SettingEntry(SettingId.ClearLogin, "清除登录", loginStatusText(), null),
+                    SettingEntry(SettingId.ClearLogin, "清除登录", if (titlesOnly) "" else loginStatusText(), null),
                 )
 
             "页面设置" ->
@@ -246,13 +301,13 @@ class SettingsRenderer(
                     ),
                     SettingEntry(SettingId.PgcGridSpanCount, "番剧/电视剧每行卡片数量", SettingsText.gridSpanText(prefs.pgcGridSpanCount), null),
                     SettingEntry(SettingId.UiScaleFactor, "界面大小", SettingsText.uiScaleFactorText(prefs.uiScaleFactor), null),
-                    SettingEntry(SettingId.FullscreenEnabled, "全屏显示", if (prefs.fullscreenEnabled) "开" else "关", null),
-                    SettingEntry(SettingId.AvoidDisplayCutout, "避开挖孔/圆角区域", if (prefs.avoidDisplayCutout) "开" else "关", null),
-                    SettingEntry(SettingId.TabSwitchFollowsFocus, "标签页随焦点切换", if (prefs.tabSwitchFollowsFocus) "开" else "关", null),
+                    SettingEntry(SettingId.FullscreenEnabled, "全屏显示", prefs.fullscreenEnabled, null),
+                    SettingEntry(SettingId.AvoidDisplayCutout, "避开挖孔/圆角区域", prefs.avoidDisplayCutout, null),
+                    SettingEntry(SettingId.TabSwitchFollowsFocus, "标签页随焦点切换", prefs.tabSwitchFollowsFocus, null),
                     SettingEntry(
                         SettingId.MainAutoHideSidebarOnEnterContent,
                         "进入内容区后关闭侧边栏",
-                        if (prefs.mainAutoHideSidebarOnEnterContent) "开" else "关",
+                        prefs.mainAutoHideSidebarOnEnterContent,
                         null,
                     ),
                     SettingEntry(
@@ -267,7 +322,7 @@ class SettingsRenderer(
                         SettingsText.videoCardLongPressActionText(prefs.videoCardLongPressAction),
                         null,
                     ),
-                    SettingEntry(SettingId.CustomPageEnabled, "自定义页", if (prefs.customPageConfig.enabled) "开" else "关", null),
+                    SettingEntry(SettingId.CustomPageEnabled, "自定义页", prefs.customPageConfig.enabled, null),
                     SettingEntry(
                         SettingId.CustomPageContent,
                         "自定义页内容",
@@ -277,7 +332,7 @@ class SettingsRenderer(
                     SettingEntry(
                         SettingId.DynamicFollowingRecentUpdateDotEnabled,
                         "动态页小红点",
-                        if (prefs.dynamicFollowingRecentUpdateDotEnabled) "开" else "关",
+                        prefs.dynamicFollowingRecentUpdateDotEnabled,
                         null,
                     ),
                     SettingEntry(
@@ -331,7 +386,7 @@ class SettingsRenderer(
                     SettingEntry(
                         SettingId.PlayerSeamlessQualitySwitchEnabled,
                         "无缝切换画质",
-                        if (prefs.playerSeamlessQualitySwitchEnabled) "开" else "关",
+                        prefs.playerSeamlessQualitySwitchEnabled,
                         null,
                     ),
                     SettingEntry(SettingId.PlayerSpeed, "默认播放速度", String.format(java.util.Locale.US, "%.2fx", prefs.playerSpeed), null),
@@ -360,11 +415,11 @@ class SettingsRenderer(
                         SettingsText.seekStepSecondsText(prefs.playerHoldScrubFixedStepSeconds),
                         null,
                     ),
-                    SettingEntry(SettingId.PlayerAutoResumeEnabled, "自动跳到上次播放位置", if (prefs.playerAutoResumeEnabled) "开" else "关", null),
+                    SettingEntry(SettingId.PlayerAutoResumeEnabled, "自动跳到上次播放位置", prefs.playerAutoResumeEnabled, null),
                     SettingEntry(
                         SettingId.PlayerAutoSkipSegmentsEnabled,
                         "自动跳过片段（空降助手）",
-                        if (prefs.playerAutoSkipSegmentsEnabled) "开" else "关",
+                        prefs.playerAutoSkipSegmentsEnabled,
                         null,
                     ),
                     SettingEntry(
@@ -376,15 +431,21 @@ class SettingsRenderer(
                     SettingEntry(
                         SettingId.PlayerAutoSkipServerBaseUrl,
                         "空降助手服务器地址",
-                        prefs.playerAutoSkipServerBaseUrl,
+                        activity.getString(
+                            if (prefs.playerAutoSkipServerBaseUrl == AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL) {
+                                R.string.settings_server_default
+                            } else {
+                                R.string.settings_server_custom
+                            },
+                        ),
                         null,
                     ),
-                    SettingEntry(SettingId.PlayerOpenDetailBeforePlay, "播放前打开详情页", if (prefs.playerOpenDetailBeforePlay) "开" else "关", null),
+                    SettingEntry(SettingId.PlayerOpenDetailBeforePlay, "播放前打开详情页", prefs.playerOpenDetailBeforePlay, null),
                     SettingEntry(SettingId.PlayerPlaybackMode, "播放模式", SettingsText.playbackModeText(prefs.playerPlaybackMode), null),
                     SettingEntry(
                         SettingId.PlayerSettingsApplyToGlobal,
                         "播放器设置应用到全局",
-                        if (prefs.playerSettingsApplyToGlobal) "开" else "关",
+                        prefs.playerSettingsApplyToGlobal,
                         null,
                     ),
                     SettingEntry(SettingId.SubtitlePreferredLang, "字幕语言", SettingsText.subtitleLangText(prefs.subtitlePreferredLang), null),
@@ -401,11 +462,11 @@ class SettingsRenderer(
                         SettingsText.subtitleBackgroundOpacityText(prefs.subtitleBackgroundOpacity),
                         null,
                     ),
-                    SettingEntry(SettingId.SubtitleEnabledDefault, "默认开启字幕", if (prefs.subtitleEnabledDefault) "开" else "关", null),
+                    SettingEntry(SettingId.SubtitleEnabledDefault, "默认开启字幕", prefs.subtitleEnabledDefault, null),
                     SettingEntry(SettingId.PlayerPreferredCodec, "视频编码", prefs.playerPreferredCodec, null),
                     SettingEntry(SettingId.PlayerOsdButtons, "控制栏按钮", SettingsText.playerOsdButtonsText(prefs.playerOsdButtons), null),
-                    SettingEntry(SettingId.PlayerUpQuickCardEnabled, "UP关注卡片", if (prefs.playerUpQuickCardEnabled) "开" else "关", null),
-                    SettingEntry(SettingId.PlayerDoubleBackToExit, "按两次退出键才退出播放器", if (prefs.playerDoubleBackToExit) "开" else "关", null),
+                    SettingEntry(SettingId.PlayerUpQuickCardEnabled, "UP关注卡片", prefs.playerUpQuickCardEnabled, null),
+                    SettingEntry(SettingId.PlayerDoubleBackToExit, "按两次退出键才退出播放器", prefs.playerDoubleBackToExit, null),
                     SettingEntry(
                         SettingId.PlayerDownKeyOsdFocusTarget,
                         "下键呼出OSD后焦点",
@@ -415,25 +476,25 @@ class SettingsRenderer(
                     SettingEntry(
                         SettingId.PlayerTogglePlayStateShowOsd,
                         "全屏下切换播放状态是否弹出OSD",
-                        if (prefs.playerTogglePlayStateShowOsd) "开" else "关",
+                        prefs.playerTogglePlayStateShowOsd,
                         null,
                     ),
                     SettingEntry(
                         SettingId.PlayerPersistentBottomProgressEnabled,
                         "底部常驻进度条",
-                        if (prefs.playerPersistentBottomProgressEnabled) "开" else "关",
+                        prefs.playerPersistentBottomProgressEnabled,
                         null,
                     ),
                     SettingEntry(
                         SettingId.PlayerPersistentClockEnabled,
                         "常驻时间显示",
-                        if (prefs.playerPersistentClockEnabled) "开" else "关",
+                        prefs.playerPersistentClockEnabled,
                         null,
                     ),
                     SettingEntry(
                         SettingId.PlayerTouchGesturesEnabled,
                         "触摸手势",
-                        if (prefs.playerTouchGesturesEnabled) "开" else "关",
+                        prefs.playerTouchGesturesEnabled,
                         null,
                     ),
                     SettingEntry(
@@ -464,15 +525,15 @@ class SettingsRenderer(
                     SettingEntry(
                         SettingId.LiveHighBitrateEnabled,
                         "提高直播码率",
-                        if (prefs.liveHighBitrateEnabled) "开" else "关",
+                        prefs.liveHighBitrateEnabled,
                         "如果直播遇到问题,请关闭此功能",
                     ),
-                    SettingEntry(SettingId.PlayerDebugEnabled, "显示视频调试信息", if (prefs.playerDebugEnabled) "开" else "关", null),
+                    SettingEntry(SettingId.PlayerDebugEnabled, "显示视频调试信息", prefs.playerDebugEnabled, null),
                 )
 
             "弹幕设置" ->
                 listOf(
-                    SettingEntry(SettingId.DanmakuEnabled, "弹幕开关", if (prefs.danmakuEnabled) "开" else "关", null),
+                    SettingEntry(SettingId.DanmakuEnabled, "弹幕开关", prefs.danmakuEnabled, null),
                     SettingEntry(
                         SettingId.DanmakuOpacity,
                         "弹幕不透明度",
@@ -485,34 +546,32 @@ class SettingsRenderer(
                     SettingEntry(SettingId.DanmakuArea, "弹幕占屏比", SettingsText.areaText(prefs.danmakuArea), null),
                     SettingEntry(SettingId.DanmakuLaneDensity, "轨道密度", SettingsText.danmakuLaneDensityText(prefs.danmakuLaneDensity), null),
                     SettingEntry(SettingId.DanmakuSpeed, "弹幕速度", prefs.danmakuSpeed.toString(), null),
-                    SettingEntry(SettingId.DanmakuFollowBiliShield, "跟随B站弹幕屏蔽", if (prefs.danmakuFollowBiliShield) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuShowHighLikeIcon, "显示高赞弹幕图标", if (prefs.danmakuShowHighLikeIcon) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuAiShieldEnabled, "智能云屏蔽", if (prefs.danmakuAiShieldEnabled) "开" else "关", null),
+                    SettingEntry(SettingId.DanmakuFollowBiliShield, "跟随B站弹幕屏蔽", prefs.danmakuFollowBiliShield, null),
+                    SettingEntry(SettingId.DanmakuShowHighLikeIcon, "显示高赞弹幕图标", prefs.danmakuShowHighLikeIcon, null),
+                    SettingEntry(SettingId.DanmakuMerge, "合并重复弹幕", prefs.danmakuMergeEnabled, "合并短时间内重复的弹幕"),
+                    SettingEntry(SettingId.TimelineHeat, "进度条弹幕热度", prefs.timelineHeatEnabled, "显示已加载片段的弹幕密度"),
+                    SettingEntry(SettingId.DanmakuAiShieldEnabled, "智能云屏蔽", prefs.danmakuAiShieldEnabled, null),
                     SettingEntry(SettingId.DanmakuAiShieldLevel, "智能云屏蔽等级", SettingsText.aiLevelText(prefs.danmakuAiShieldLevel), null),
-                    SettingEntry(SettingId.DanmakuAllowScroll, "允许滚动弹幕", if (prefs.danmakuAllowScroll) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuAllowTop, "允许顶部悬停弹幕", if (prefs.danmakuAllowTop) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuAllowBottom, "允许底部悬停弹幕", if (prefs.danmakuAllowBottom) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuAllowColor, "允许彩色弹幕", if (prefs.danmakuAllowColor) "开" else "关", null),
-                    SettingEntry(SettingId.DanmakuAllowSpecial, "允许特殊弹幕", if (prefs.danmakuAllowSpecial) "开" else "关", null),
+                    SettingEntry(SettingId.DanmakuAllowScroll, "允许滚动弹幕", prefs.danmakuAllowScroll, null),
+                    SettingEntry(SettingId.DanmakuAllowTop, "允许顶部悬停弹幕", prefs.danmakuAllowTop, null),
+                    SettingEntry(SettingId.DanmakuAllowBottom, "允许底部悬停弹幕", prefs.danmakuAllowBottom, null),
+                    SettingEntry(SettingId.DanmakuAllowColor, "允许彩色弹幕", prefs.danmakuAllowColor, null),
+                    SettingEntry(SettingId.DanmakuAllowSpecial, "允许特殊弹幕", prefs.danmakuAllowSpecial, null),
                 )
 
             "关于应用" ->
-                listOf(
-                    SettingEntry(SettingId.AppVersion, "版本", BuildConfig.VERSION_NAME, null),
-                    SettingEntry(SettingId.ProjectUrl, "项目地址", SettingsConstants.PROJECT_URL, null),
-                    SettingEntry(SettingId.QqGroup, "QQ交流群", SettingsConstants.QQ_GROUP, null),
-                    SettingEntry(SettingId.LogTag, "日志标签", "BLBL", "用于 Logcat 过滤"),
-                    SettingEntry(SettingId.ExportLogs, "导出日志", "保存文件", null),
-                    SettingEntry(SettingId.UploadLogs, "上传日志", "点击上传", "打包并上传日志zip到开发者（含设备/版本/非登录配置元数据）"),
-                    playerKernelEntry(),
-                    SettingEntry(
-                        SettingId.AutoUpdateCheckEnabled,
-                        "自动检查更新",
-                        if (prefs.autoUpdateCheckEnabled) "开" else "关",
-                        "启动时后台检查，有新版本才提示",
-                    ),
-                    aboutUpdateEntry(),
-                )
+                buildList {
+                    add(SettingEntry(SettingId.AppVersion, "BiliDeck", BuildConfig.VERSION_NAME, "家庭大屏版 · " + SettingsConstants.MAINTAINER))
+                    add(SettingEntry(SettingId.UsageTips, "使用指南", "常用操作", "遥控器、搜索与播放"))
+                    if (ApkUpdater.enabled && ApkUpdater.hasUpdateKey) {
+                        add(aboutUpdateEntry())
+                        add(SettingEntry(SettingId.AutoUpdateCheckEnabled, "自动检查更新", prefs.autoUpdateCheckEnabled, "启动时检查，安装前需确认"))
+                    }
+                    add(if (titlesOnly) SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测", "", null) else playerKernelEntry())
+                    add(SettingEntry(SettingId.ExportLogs, "导出日志", "保存到本机", "包含设备与播放诊断信息，请妥善保管"))
+                    add(SettingEntry(SettingId.ProjectUrl, "项目主页", SettingsConstants.MAINTAINER + "/blbl", "打开或复制地址"))
+                    add(SettingEntry(SettingId.OpenSource, "开源致谢", "查看来源", "原始项目、播放与解码组件"))
+                }
 
             "设备信息" ->
                 listOf(
@@ -520,8 +579,8 @@ class SettingsRenderer(
                     SettingEntry(SettingId.DeviceModel, "设备", "${Build.MANUFACTURER} ${Build.MODEL}", null),
                     SettingEntry(SettingId.DeviceSystem, "系统", "Android ${Build.VERSION.RELEASE} API${Build.VERSION.SDK_INT}", null),
                     SettingEntry(SettingId.DeviceScreen, "屏幕", SettingsText.screenText(activity.resources), null),
-                    SettingEntry(SettingId.DeviceRam, "RAM", SettingsText.ramText(activity), null),
-                    SettingEntry(SettingId.DeviceDecoder, "硬件解码器", deviceCodecSupportValue, null),
+                    SettingEntry(SettingId.DeviceRam, "RAM", if (titlesOnly) "" else SettingsText.ramText(activity), null),
+                    SettingEntry(SettingId.DeviceDecoder, "硬件解码器", if (titlesOnly) "" else deviceCodecSupportValue, null),
                 )
 
             else -> emptyList()
@@ -529,19 +588,9 @@ class SettingsRenderer(
     }
 
     private fun playerKernelEntry(): SettingEntry {
-        return when (IjkPlayerPlugin.status(activity)) {
-            IjkPlayerPlugin.InstallStatus.Unsupported ->
-                SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测", "不支持", null)
-
-            IjkPlayerPlugin.InstallStatus.NotInstalled ->
-                SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测", "未安装", null)
-
-            IjkPlayerPlugin.InstallStatus.NeedsUpdate ->
-                SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测", "需要更新", null)
-
-            IjkPlayerPlugin.InstallStatus.Installed ->
-                SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测", "已就绪", null)
-        }
+        val available = IjkPlayerPlugin.status(activity) == IjkPlayerPlugin.InstallStatus.Installed
+        return SettingEntry(SettingId.PlayerKernelCheck, "播放器内核检测",
+            if (available) "ExoPlayer · IjkPlayer" else "ExoPlayer", "在本机检测内置播放组件")
     }
 
     private fun gaiaVgateStatusText(): String {
@@ -550,7 +599,7 @@ class SettingsRenderer(
         val tokenOk = tokenCookie != null && tokenCookie.expiresAt > now
         val voucherOk = !BiliClient.prefs.gaiaVgateVVoucher.isNullOrBlank()
         return when {
-            tokenOk -> "已通过"
+            tokenOk -> activity.getString(R.string.verification_valid)
             voucherOk -> "待验证"
             else -> "无"
         }
@@ -572,8 +621,8 @@ class SettingsRenderer(
 
     private fun aboutUpdateEntry(): SettingEntry {
         val currentVersion = BuildConfig.VERSION_NAME
-        val title = "检查更新"
-        val defaultDesc = "检查新版本并下载安装"
+        val title = activity.getString(R.string.update_check)
+        val defaultDesc = "从家庭后台检查 BiliDeck 新版本"
         return when (val checkState = state.testUpdateCheckState) {
             TestUpdateCheckState.Idle -> SettingEntry(SettingId.CheckUpdate, title, "点击检查", defaultDesc)
             TestUpdateCheckState.Checking -> SettingEntry(SettingId.CheckUpdate, title, "检查中…", "正在获取更新日志…")
@@ -589,11 +638,14 @@ class SettingsRenderer(
             is TestUpdateCheckState.UpdateAvailable ->
                 SettingEntry(SettingId.CheckUpdate, title, "新版本 ${checkState.latestVersion}", "当前：$currentVersion，点击更新")
 
-            is TestUpdateCheckState.Error -> {
-                val msg = checkState.message.trim().take(80)
-                val desc = if (msg.isBlank()) "检查失败，点击重试" else "检查失败，点击重试（$msg）"
-                SettingEntry(SettingId.CheckUpdate, title, "检查失败", desc)
-            }
+            is TestUpdateCheckState.Unavailable -> SettingEntry(SettingId.CheckUpdate, title, "重新检查", checkState.message)
+            TestUpdateCheckState.Error ->
+                SettingEntry(
+                    SettingId.CheckUpdate,
+                    title,
+                    activity.getString(R.string.update_check_failed),
+                    activity.getString(R.string.update_check_retry),
+                )
         }
     }
 

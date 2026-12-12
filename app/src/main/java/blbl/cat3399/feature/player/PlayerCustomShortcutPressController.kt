@@ -40,6 +40,22 @@ internal class PlayerCustomShortcutPressController<Action, EventToken>(
 ) {
     private val machine = PlayerCustomShortcutPressStateMachine<Action, EventToken>()
     private var longPressJob: Job? = null
+    private var handledKey = 0
+
+    /** An action can open a menu while its physical key is still down. Keep its tail out of that menu. */
+    fun consumeHandledKey(keyCode: Int, isUp: Boolean, isRepeat: Boolean, canceled: Boolean): Boolean {
+        if (keyCode <= 0) return false
+        if (isUp && canceled && machine.pendingKeyCode == keyCode) {
+            clear()
+            return true
+        }
+        if (keyCode != handledKey) return false
+        if (isRepeat) return true
+        // A fresh DOWN supersedes a lost UP and must get a new dispatch decision.
+        handledKey = 0
+        if (machine.pendingKeyCode == keyCode) clear()
+        return isUp
+    }
 
     fun onKeyDown(
         keyCode: Int,
@@ -79,6 +95,7 @@ internal class PlayerCustomShortcutPressController<Action, EventToken>(
                     }
                     val timeoutResult = machine.onLongPressTimeout(keyCode)
                     if (timeoutResult is PlayerCustomShortcutPressResult.RunAction) {
+                        handledKey = keyCode
                         executeAction(keyCode, timeoutResult.trigger, timeoutResult.action)
                     }
                 }
@@ -104,6 +121,7 @@ internal class PlayerCustomShortcutPressController<Action, EventToken>(
     }
 
     fun clear() {
+        handledKey = 0
         longPressJob?.cancel()
         longPressJob = null
         machine.clear()
@@ -122,6 +140,7 @@ internal class PlayerCustomShortcutPressController<Action, EventToken>(
 
             is PlayerCustomShortcutPressResult.RunAction -> {
                 if (canDispatch()) {
+                    if (upEventToken == null) handledKey = keyCode
                     executeAction(keyCode, result.trigger, result.action)
                 }
                 PlayerCustomShortcutDispatchResult.Consumed

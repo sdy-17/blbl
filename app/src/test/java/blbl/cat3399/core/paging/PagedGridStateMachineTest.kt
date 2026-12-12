@@ -1,6 +1,7 @@
 package blbl.cat3399.core.paging
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -9,6 +10,64 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PagedGridStateMachineTest {
+    @Test
+    fun failedRefreshCanResumeAtTheCommittedPage() = runTest {
+        val machine = PagedGridStateMachine(initialKey = 1)
+        machine.resetTo(nextKey = 6)
+        val committed = machine.snapshot()
+        machine.reset()
+        val failure = runCatching {
+            machine.loadNextPage(
+                isRefresh = true,
+                fetch = { error("offline") },
+                reduce = { key, _ -> PagedGridStateMachine.Update(listOf(key), key + 1, false) },
+            )
+        }
+        assertTrue(failure.isFailure)
+        machine.resetTo(committed.nextKey, committed.endReached)
+        val retry = machine.loadNextPage(
+            isRefresh = false,
+            fetch = { it },
+            reduce = { key, _ -> PagedGridStateMachine.Update(listOf(key), key + 1, false) },
+        )
+        assertEquals(listOf(6), retry.appliedOrNull()?.items)
+        assertEquals(7, machine.snapshot().nextKey)
+    }
+
+    @Test
+    fun cancelledRefreshRestoresTheLastPageAndBlocksAppends() = runTest {
+        val machine = PagedGridStateMachine(initialKey = 1)
+        machine.resetTo(nextKey = 8, endReached = true)
+        val committed = machine.snapshot()
+        machine.reset()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val request = launch {
+            machine.loadNextPage(
+                isRefresh = true,
+                fetch = {
+                    started.complete(Unit)
+                    gate.await()
+                },
+                reduce = { key, _ -> PagedGridStateMachine.Update(listOf(key), key + 1, false) },
+            )
+        }
+        started.await()
+        machine.resetTo(committed.nextKey, committed.endReached)
+        request.cancelAndJoin()
+        assertEquals(8, machine.snapshot().nextKey)
+        assertTrue(machine.snapshot().endReached)
+        assertFalse(machine.snapshot().isLoading)
+        val result = machine.loadNextPage(
+            isRefresh = false,
+            fetch = { error("exhausted feed must stay closed") },
+            reduce = { key, _ -> PagedGridStateMachine.Update(listOf(key), key + 1, false) },
+        )
+        assertTrue(result is PagedGridStateMachine.LoadResult.Skipped)
+        machine.reset()
+        assertFalse(machine.snapshot().endReached)
+    }
+
     @Test
     fun reset_should_ignore_in_flight_request() =
         runTest {

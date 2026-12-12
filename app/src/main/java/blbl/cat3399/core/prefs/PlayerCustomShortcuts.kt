@@ -52,6 +52,10 @@ internal sealed class PlayerCustomShortcutAction(
 
     object ShowOsd : PlayerCustomShortcutAction(TYPE_SHOW_OSD)
 
+    data class Tool(val tool: PlaybackTool) : PlayerCustomShortcutAction(tool.key)
+
+    data class SeekBy(val seconds: Int) : PlayerCustomShortcutAction(TYPE_SEEK_BY)
+
     object TogglePlayPause : PlayerCustomShortcutAction(TYPE_TOGGLE_PLAY_PAUSE)
 
     object PlayPrevious : PlayerCustomShortcutAction(TYPE_PLAY_PREVIOUS)
@@ -128,6 +132,8 @@ internal sealed class PlayerCustomShortcutAction(
         const val TYPE_OPEN_COMMENTS = "open_comments"
         const val TYPE_OPEN_SETTINGS = "open_settings"
         const val TYPE_SHOW_OSD = "show_osd"
+        const val TYPE_SEEK_BY = "seek_by"
+        val seekSteps = listOf(-90, -60, -30, -15, -10, -5, 5, 10, 15, 30, 60, 90)
         const val TYPE_TOGGLE_PLAY_PAUSE = "toggle_play_pause"
         const val TYPE_PLAY_PREVIOUS = "play_previous"
         const val TYPE_PLAY_NEXT = "play_next"
@@ -271,7 +277,13 @@ internal object PlayerCustomShortcutsStore {
     }
 
     private fun parseAction(type: String, params: JSONObject?): PlayerCustomShortcutAction? {
+        PlaybackTool.action(type)?.let { return it }
         return when (type) {
+            PlayerCustomShortcutAction.TYPE_SEEK_BY -> {
+                val seconds = params?.optString("seconds")?.toIntOrNull() ?: return null
+                if (seconds !in PlayerCustomShortcutAction.seekSteps) return null
+                PlayerCustomShortcutAction.SeekBy(seconds)
+            }
             PlayerCustomShortcutAction.TYPE_OPEN_VIDEO_LIST -> {
                 val target = PlayerCustomShortcutOpenVideoListTarget.fromValueOrNull(params?.optString("target"))
                     ?: return null
@@ -380,6 +392,8 @@ internal object PlayerCustomShortcutsStore {
 
     private fun buildActionParams(action: PlayerCustomShortcutAction): JSONObject? {
         return when (action) {
+            is PlayerCustomShortcutAction.Tool -> null
+            is PlayerCustomShortcutAction.SeekBy -> JSONObject().put("seconds", action.seconds)
             is PlayerCustomShortcutAction.OpenVideoList ->
                 JSONObject().put("target", action.target.value)
 

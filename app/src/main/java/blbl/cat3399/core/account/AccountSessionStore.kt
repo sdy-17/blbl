@@ -192,7 +192,7 @@ class AccountSessionStore(
         appPrefs.appAuthSession?.mid?.takeIf { it > 0L }
             ?: cookies.getCookieValue("DedeUserID")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
 
-    private fun activeAccountId(): String? = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, null)?.trim()?.takeIf { it.isNotBlank() }
+    fun activeAccountId(): String? = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, null)?.trim()?.takeIf { it.isNotBlank() }
 
     private fun readRecords(): List<AccountRecord> {
         val raw = prefs.getString(KEY_ACCOUNTS, null)?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList()

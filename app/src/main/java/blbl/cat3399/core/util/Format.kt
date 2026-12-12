@@ -33,30 +33,38 @@ object Format {
         sdfYMdChina.get()
             ?: SimpleDateFormat("yyyy.M.d", Locale.CHINA).also { sdfYMdChina.set(it) }
 
-    fun duration(sec: Int): String {
-        val s = if (sec < 0) 0 else sec
-        val h = s / 3600
-        val m = (s % 3600) / 60
-        val ss = s % 60
-        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, ss)
-        else String.format(Locale.US, "%02d:%02d", m, ss)
-    }
+    fun duration(sec: Int): String = timecode(sec.toLong(), padMinutes = true)
 
-    fun clock(sec: Long): String {
+    fun clock(sec: Long): String = timecode(sec, padMinutes = false)
+
+    /** No Formatter or locale lookup on the player tick and card binding paths. */
+    fun timecode(sec: Long, padMinutes: Boolean): String {
         val safe = sec.coerceAtLeast(0L)
-        val h = safe / 3600L
-        val m = (safe % 3600L) / 60L
-        val ss = safe % 60L
-        return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, ss)
-        else String.format(Locale.US, "%d:%02d", m, ss)
+        val hours = safe / 3600L
+        val minutes = safe / 60L % 60L
+        val seconds = safe % 60L
+        return buildString(8) {
+            if (hours > 0) append(hours).append(':')
+            if ((padMinutes || hours > 0) && minutes < 10) append('0')
+            append(minutes).append(':')
+            if (seconds < 10) append('0')
+            append(seconds)
+        }
     }
 
     fun count(n: Long?): String {
-        val v = n ?: return "-"
-        return when {
-            v >= 100_000_000 -> String.format(Locale.US, "%.1f亿", v / 100_000_000.0)
-            v >= 10_000 -> String.format(Locale.US, "%.1f万", v / 10_000.0)
-            else -> v.toString()
+        val value = n ?: return "-"
+        val unit = when {
+            value >= 100_000_000L -> 100_000_000L
+            value >= 10_000L -> 10_000L
+            else -> return value.toString()
+        }
+        val step = unit / 10
+        val tenths = value / step + if (value % step >= step / 2) 1 else 0
+        if (unit == 10_000L && tenths >= 100_000L) return "1.0亿"
+        return buildString {
+            append(tenths / 10).append('.').append(tenths % 10)
+            append(if (unit == 10_000L) '万' else '亿')
         }
     }
 

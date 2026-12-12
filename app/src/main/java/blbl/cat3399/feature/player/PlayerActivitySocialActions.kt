@@ -3,7 +3,9 @@ package blbl.cat3399.feature.player
 import blbl.cat3399.core.log.AppLog
 import android.view.View
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
 import blbl.cat3399.R
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.api.BiliApiException
@@ -11,6 +13,7 @@ import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppPrefs
 import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.popup.AppPopup
+import blbl.cat3399.feature.video.RecommendationFilters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -100,6 +103,7 @@ internal fun PlayerActivity.refreshActionButtonStatesFromServer(
 
     socialStateFetchJob?.cancel()
     val token = ++socialStateFetchToken
+    val owner = BiliClient.profileKey()
     val baselineLiked = actionLiked
     val baselineCoinCount = actionCoinCount
     val baselineFavored = actionFavored
@@ -126,7 +130,7 @@ internal fun PlayerActivity.refreshActionButtonStatesFromServer(
                         }
                     }
 
-                if (token != socialStateFetchToken) return@launch
+                if (token != socialStateFetchToken || owner != BiliClient.profileKey()) return@launch
                 if (currentBvid != requestBvid) return@launch
                 if (requestAid != null && currentAid != requestAid) return@launch
 
@@ -410,11 +414,30 @@ internal fun PlayerActivity.pickRecommendedVideo(items: List<VideoCard>, exclude
         ?: items.firstOrNull { it.bvid.isNotBlank() }
 }
 
+internal fun canApplyNextPlaybackResult(userInitiated: Boolean, resumed: Boolean, ended: Boolean, blocked: Boolean): Boolean =
+    resumed && (userInitiated || (ended && !blocked))
+
+// Loading the next batch or recommendations can finish after a seek, a loop selection or Home.
+internal fun PlayerActivity.canApplyNextPlaybackResult(userInitiated: Boolean) =
+    canApplyNextPlaybackResult(
+        userInitiated = userInitiated,
+        resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !isFinishing && !isDestroyed,
+        ended = player?.playbackState == Player.STATE_ENDED,
+        blocked = timeline.loop.active || sleepTimer.blocksNext || autoNextCancelledByUser,
+    )
+
+private fun PlayerActivity.onNextUnavailable(userInitiated: Boolean, message: String = "暂无下一个视频") {
+    if (userInitiated) AppToast.show(this, message) else finish()
+}
+
 internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
     val requestBvid = currentBvid.trim()
+    val mediaToken = autoResumeToken
+    val pauseCount = sleepTimer.pauseCount
+    fun stillCurrent() = currentBvid.trim() == requestBvid &&
+        autoResumeToken == mediaToken && sleepTimer.pauseCount == pauseCount && canApplyNextPlaybackResult(userInitiated)
     if (requestBvid.isBlank()) {
-        if (userInitiated) AppToast.show(this, "暂无推荐视频")
-        finish()
+        onNextUnavailable(userInitiated, "暂无推荐视频")
         return
     }
 
@@ -437,7 +460,7 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
     if (activeJob?.isActive == true) {
         lifecycleScope.launch {
             activeJob.join()
-            if (currentBvid.trim() != requestBvid) return@launch
+            if (!stillCurrent()) return@launch
 
             val refreshed = relatedVideosCache?.takeIf { it.bvid == requestBvid }?.items.orEmpty()
             val picked = pickRecommendedVideo(refreshed, excludeBvid = requestBvid)
@@ -452,8 +475,7 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
                     showTitleHint = userInitiated,
                 )
             } else {
-                if (userInitiated) AppToast.show(this@playRecommendedNext, "暂无推荐视频")
-                finish()
+                onNextUnavailable(userInitiated, "暂无推荐视频")
             }
         }
         return
@@ -466,16 +488,16 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
                 val list =
                     withContext(Dispatchers.IO) {
                         BiliApi.archiveRelated(bvid = requestBvid, aid = currentAid)
+                            .filter(RecommendationFilters.read(this@playRecommendedNext)::accepts)
                     }
                 if (token != relatedVideosFetchToken) return@launch
-                if (currentBvid.trim() != requestBvid) return@launch
+                if (!stillCurrent()) return@launch
 
                 relatedVideosCache = PlayerActivity.RelatedVideosCache(bvid = requestBvid, items = list)
                 refreshPlayerInfoPanelContent()
                 val picked = pickRecommendedVideo(list, excludeBvid = requestBvid)
                 if (picked == null) {
-                    if (userInitiated) AppToast.show(this@playRecommendedNext, "暂无推荐视频")
-                    finish()
+                    onNextUnavailable(userInitiated, "暂无推荐视频")
                     return@launch
                 }
 
@@ -489,13 +511,10 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
                     showTitleHint = userInitiated,
                 )
             } catch (t: Throwable) {
-                if (t is CancellationException) return@launch
-                if (userInitiated) {
-                    val e = t as? BiliApiException
-                    val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "加载推荐视频失败")
-                    AppToast.show(this@playRecommendedNext, msg)
-                }
-                if (currentBvid.trim() == requestBvid) finish()
+                if (t is CancellationException || !stillCurrent()) return@launch
+                val e = t as? BiliApiException
+                val msg = e?.apiMessage?.takeIf { it.isNotBlank() } ?: (t.message ?: "加载推荐视频失败")
+                onNextUnavailable(userInitiated, msg)
             } finally {
                 if (token == relatedVideosFetchToken) relatedVideosFetchJob = null
             }
@@ -503,6 +522,14 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
 }
 
 internal fun PlayerActivity.playNextByPlaybackMode(userInitiated: Boolean) {
+    if (!userInitiated) {
+        if (timeline.loop.active) return
+        if (pauseForSleepTimerIfDue(ended = true)) return
+        if (sleepTimer.option == SleepOption.NEXT) {
+            playOneMoreForSleepTimer()
+            return
+        }
+    }
     when (resolvedPlaybackMode()) {
         AppPrefs.PLAYER_PLAYBACK_MODE_RECOMMEND -> playRecommendedNext(userInitiated = userInitiated)
         AppPrefs.PLAYER_PLAYBACK_MODE_PARTS_LIST_THEN_RECOMMEND -> playPartsNextThenRecommended(userInitiated = userInitiated)
@@ -535,8 +562,7 @@ internal fun PlayerActivity.playPrevByPlaybackMode(userInitiated: Boolean) {
 internal fun PlayerActivity.playNext(userInitiated: Boolean) {
     val list = pageListItems
     if (list.isEmpty() || pageListIndex !in list.indices) {
-        if (userInitiated) AppToast.show(this, "无下一个视频，已退出播放器")
-        finish()
+        onNextUnavailable(userInitiated)
         return
     }
     val next = pageListIndex + 1
@@ -545,12 +571,12 @@ internal fun PlayerActivity.playNext(userInitiated: Boolean) {
         return
     }
     ensurePlaylistIndexLoaded(kind = PlayerVideoListKind.PAGE, index = next) { available ->
+        if (!canApplyNextPlaybackResult(userInitiated)) return@ensurePlaylistIndexLoaded
         if (available) {
             playPageListIndex(next, showTitleHint = userInitiated)
             return@ensurePlaylistIndexLoaded
         }
-        if (userInitiated) AppToast.show(this, "无下一个视频，已退出播放器")
-        finish()
+        onNextUnavailable(userInitiated)
     }
 }
 
@@ -571,8 +597,7 @@ internal fun PlayerActivity.playPrev(userInitiated: Boolean) {
 internal fun PlayerActivity.playPartsNext(userInitiated: Boolean) {
     val list = partsListItems
     if (list.isEmpty() || partsListIndex !in list.indices) {
-        if (userInitiated) AppToast.show(this, "无下一个视频，已退出播放器")
-        finish()
+        onNextUnavailable(userInitiated)
         return
     }
     val next = partsListIndex + 1
@@ -581,12 +606,12 @@ internal fun PlayerActivity.playPartsNext(userInitiated: Boolean) {
         return
     }
     ensurePlaylistIndexLoaded(kind = PlayerVideoListKind.PARTS, index = next) { available ->
+        if (!canApplyNextPlaybackResult(userInitiated)) return@ensurePlaylistIndexLoaded
         if (available) {
             playPartsListIndex(next, showTitleHint = userInitiated)
             return@ensurePlaylistIndexLoaded
         }
-        if (userInitiated) AppToast.show(this, "无下一个视频，已退出播放器")
-        finish()
+        onNextUnavailable(userInitiated)
     }
 }
 
@@ -600,6 +625,7 @@ internal fun PlayerActivity.playPartsNextThenRecommended(userInitiated: Boolean)
         }
         if (hasMorePlaylistItems(PlayerVideoListKind.PARTS)) {
             ensurePlaylistIndexLoaded(kind = PlayerVideoListKind.PARTS, index = next) { available ->
+                if (!canApplyNextPlaybackResult(userInitiated)) return@ensurePlaylistIndexLoaded
                 if (available) {
                     playPartsListIndex(next, showTitleHint = userInitiated)
                 } else {
@@ -631,12 +657,11 @@ internal fun PlayerActivity.playPageListIndex(index: Int, showTitleHint: Boolean
     val item = list.getOrNull(index) ?: return
     if (item.bvid.isBlank() && (item.aid ?: 0L) <= 0L) return
 
-    // Avoid pointless reload when list has only one item.
-    if (index == pageListIndex) {
+    // The remembered list position may belong to a different episode or recommendation.
+    if (currentCid > 0 && index == playingIndexIn(list)) {
         val exo = player ?: return
-        exo.seekTo(0)
-        exo.playWhenReady = true
-        exo.play()
+        clearPlaybackLoop()
+        restartCurrentPlaybackFromBeginning(exo, showControls = false, showHint = false)
         return
     }
 
@@ -660,12 +685,10 @@ internal fun PlayerActivity.playPartsListIndex(index: Int, showTitleHint: Boolea
     val item = list.getOrNull(index) ?: return
     if (item.bvid.isBlank() && (item.aid ?: 0L) <= 0L) return
 
-    // Avoid pointless reload when list has only one item.
-    if (index == partsListIndex) {
+    if (currentCid > 0 && index == playingIndexIn(list)) {
         val exo = player ?: return
-        exo.seekTo(0)
-        exo.playWhenReady = true
-        exo.play()
+        clearPlaybackLoop()
+        restartCurrentPlaybackFromBeginning(exo, showControls = false, showHint = false)
         return
     }
 

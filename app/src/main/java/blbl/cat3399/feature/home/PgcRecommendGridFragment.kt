@@ -2,6 +2,7 @@ package blbl.cat3399.feature.home
 
 import android.os.Bundle
 import android.content.Intent
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -19,23 +20,32 @@ import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.TabContentSwitchFocusHost
 import blbl.cat3399.core.ui.DpadGridController
 import blbl.cat3399.core.ui.FocusTreeUtils
+import blbl.cat3399.core.ui.GridViewportFillMonitor
 import blbl.cat3399.core.ui.TabSwitchFocusTarget
+import blbl.cat3399.core.ui.cloneInUserScale
+import blbl.cat3399.core.ui.installGridViewportFillMonitor
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.core.ui.postIfAttached
 import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
-import blbl.cat3399.core.ui.requestFocusFirstItemOrSelfAfterRefresh
-import blbl.cat3399.databinding.FragmentVideoGridBinding
+import blbl.cat3399.databinding.FragmentPagedVideoGridBinding
+import blbl.cat3399.feature.video.GridAction
+import blbl.cat3399.feature.video.renderGridAction
 import blbl.cat3399.feature.my.BangumiFollowAdapter
 import blbl.cat3399.feature.my.BangumiDetailActivity
 import blbl.cat3399.ui.RefreshKeyHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
+internal data class PgcPagingKey(val cursor: String? = null, val page: Int = 1) {
+    // Recommendations use opaque cursors, while media searches advance a numeric page.
+    fun canContinue(hasNext: Boolean, visited: Set<PgcPagingKey>): Boolean =
+        hasNext && this !in visited &&
+            (page > 1 || (!cursor.isNullOrBlank() && cursor != "0" && cursor != "null"))
+}
+
 class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
-    private data class PgcPagingKey(
-        val cursor: String? = null,
-        val page: Int = 1,
-    )
 
     private data class FetchedPage(
         val items: List<BangumiSeason>,
@@ -96,7 +106,8 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
         }
     }
 
-    private var _binding: FragmentVideoGridBinding? = null
+    private var layout: FragmentPagedVideoGridBinding? = null
+    private val _binding get() = layout?.videoGrid
     private val binding get() = _binding!!
 
     private val source: PgcGridSource by lazy { sourceFromArguments(requireArguments()) }
@@ -106,12 +117,17 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
 
     private var nextKey: PgcPagingKey = PgcPagingKey()
     private var hasNext: Boolean = true
+    private val visited = HashSet<PgcPagingKey>()
+    private var profile: String? = null
+    private var action = GridAction.NONE
+    private var request: Job? = null
+    private var viewport: GridViewportFillMonitor? = null
     private var isLoadingMore: Boolean = false
     private var requestToken: Int = 0
     private var initialLoadTriggered: Boolean = false
 
     private var pendingRestorePosition: Int? = null
-    private var pendingFocusFirstCardAfterRefresh: Boolean = false
+    private var waitingForCards = false
 
     private var pendingFocusFirstCardFromTab: Boolean = false
     private var pendingFocusFirstCardFromContentSwitch: Boolean = false
@@ -120,19 +136,40 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     private var dpadGridController: DpadGridController? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        _binding = FragmentVideoGridBinding.inflate(inflater, container, false)
-        return binding.root
+        val page = FragmentPagedVideoGridBinding.inflate(inflater.cloneInUserScale(requireContext()), container, false)
+        layout = page
+        page.skeleton.posterCovers = true
+        page.emptyAction.setOnClickListener { runAction() }
+        page.continueLoading.setOnClickListener { runAction() }
+        page.emptyAction.setOnKeyListener { _, code, event ->
+            event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP && focusSelectedTabIfAvailable()
+        }
+        page.continueLoading.setOnKeyListener { _, code, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (event.repeatCount == 0) focusCard(lastFocusedAdapterPosition ?: (adapter.itemCount - 1))
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> true
+                else -> false
+            }
+        }
+        return page.root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         if (!::adapter.isInitialized) {
             adapter =
                 BangumiFollowAdapter { position, season ->
+                    if (!isResumed || profile != BiliClient.profileKey()) return@BangumiFollowAdapter
                     pendingRestorePosition = position
                     openBangumiDetail(season)
                 }
         }
 
+        attachProfile()
+        layout?.renderGridAction(action, adapter.itemCount == 0)
         binding.recycler.adapter = adapter
         binding.recycler.setHasFixedSize(true)
         binding.recycler.layoutManager = GridLayoutManager(requireContext(), spanCountForPgc())
@@ -157,10 +194,14 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
                             switchToNextTabFromContentEdge()
                         }
 
-                        override fun canLoadMore(): Boolean = hasNext
+                        override fun canLoadMore(): Boolean = action != GridAction.NONE || hasNext
 
                         override fun loadMore() {
-                            loadNextPage()
+                            if (action != GridAction.NONE) {
+                                captureCurrentFocusedAdapterPosition()
+                                dpadGridController?.clearPendingFocusAfterLoadMore()
+                                layout?.continueLoading?.requestFocus()
+                            } else loadNextPage()
                         }
                     },
                 config =
@@ -172,7 +213,7 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (dy <= 0) return
-                    if (isLoadingMore || !hasNext) return
+                    if (!isResumed || isLoadingMore || !hasNext || action != GridAction.NONE) return
                     val lm = recyclerView.layoutManager as? GridLayoutManager ?: return
                     val last = lm.findLastVisibleItemPosition()
                     val total = adapter.itemCount
@@ -182,22 +223,63 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
             },
         )
 
+        viewport = binding.recycler.installGridViewportFillMonitor(
+            isEnabled = { _binding != null && isResumed },
+            canLoadMore = { !isLoadingMore && hasNext && action == GridAction.NONE },
+            loadMore = { loadNextPage() },
+        )
         binding.swipeRefresh.setOnRefreshListener { resetAndLoad(fromUserRefresh = true) }
     }
 
     override fun onResume() {
         super.onResume()
-        (binding.recycler.layoutManager as? GridLayoutManager)?.spanCount = spanCountForPgc()
+        attachProfile()
+        val columns = spanCountForPgc()
+        (binding.recycler.layoutManager as? GridLayoutManager)?.spanCount = columns
+        layout?.skeleton?.columns = columns
+        viewport?.scheduleCheck()
         maybeTriggerInitialLoad()
         restoreFocusIfNeeded()
         maybeConsumePendingFocusFirstCard()
     }
 
+    override fun onPause() {
+        captureCurrentFocusedAdapterPosition()
+        clearPendingFocusFlags()
+        dpadGridController?.clearPendingFocusAfterLoadMore()
+        super.onPause()
+    }
+
+    private fun attachProfile() {
+        val owner = BiliClient.profileKey()
+        if (owner == profile) return
+        profile = owner
+        cancelRequest()
+        nextKey = PgcPagingKey()
+        hasNext = true
+        visited.clear()
+        loadedSeasonIds.clear()
+        adapter.submit(emptyList())
+        lastFocusedAdapterPosition = null
+        pendingRestorePosition = null
+        action = GridAction.NONE
+        initialLoadTriggered = false
+        layout?.renderGridAction(action, true)
+    }
+
+    private fun runAction() {
+        if (isLoadingMore || !isResumed || profile != BiliClient.profileKey()) return
+        when (action) {
+            GridAction.REFRESH, GridAction.RETRY_REFRESH -> handleRefreshKey()
+            GridAction.MORE, GridAction.RETRY_PAGE -> loadNextPage()
+            else -> Unit
+        }
+    }
+
     override fun handleRefreshKey(): Boolean {
         val b = _binding ?: return false
-        if (!isResumed) return false
+        if (!isResumed || profile != BiliClient.profileKey()) return false
         if (b.swipeRefresh.isRefreshing) return true
-        b.swipeRefresh.isRefreshing = true
         resetAndLoad(fromUserRefresh = true)
         return true
     }
@@ -205,6 +287,7 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     private fun spanCountForPgc(): Int = BiliClient.prefs.pgcGridSpanCount.coerceIn(1, 6)
 
     override fun requestFocusFirstCardFromTab(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromTab = true
         pendingFocusFirstCardFromContentSwitch = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -214,6 +297,7 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     }
 
     override fun requestFocusFirstCardFromContentSwitch(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromContentSwitch = true
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -222,6 +306,7 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     }
 
     override fun requestFocusFirstCardFromBackToTab0(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromBackToTab0 = true
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromContentSwitch = false
@@ -238,6 +323,10 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
         if (pendingRestorePosition != null) return false
 
         val focused = activity?.currentFocus
+        if (waitingForCards && !canRestoreGridFocus()) {
+            clearPendingFocusFlags()
+            return false
+        }
         if (focused != null && focused != binding.recycler && FocusTreeUtils.isDescendantOf(focused, binding.recycler)) {
             // If we are already focused inside the grid, consider the request satisfied, except for
             // "Back -> tab0 content" which must deterministically land on the first card.
@@ -259,29 +348,51 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
         val parentView = parentFragment?.view
         val tabLayout =
             parentView?.findViewById<com.google.android.material.tabs.TabLayout?>(R.id.tab_layout)
-        if (pendingFocusFirstCardFromTab) {
-            if (focused == null || tabLayout == null || !FocusTreeUtils.isDescendantOf(focused, tabLayout)) {
-                pendingFocusFirstCardFromTab = false
+        if (focused != null && !canRestoreGridFocus()) {
+            val origin = if (pendingFocusFirstCardFromTab) tabLayout else parentView
+            if (origin == null || !FocusTreeUtils.isDescendantOf(focused, origin)) {
+                clearPendingFocusFlags()
+                return false
             }
         }
 
         if (adapter.itemCount <= 0) {
+            if (action != GridAction.NONE) {
+                clearPendingFocusFlags()
+                return layout?.emptyAction?.requestFocus() == true
+            }
+            waitingForCards = true
             binding.recycler.requestFocus()
             return true
         }
 
-        val targetPosition = resolvePendingFocusTarget(itemCount = adapter.itemCount)
-        val recycler = binding.recycler
-        recycler.requestFocusAdapterPositionReliable(
-            position = targetPosition,
+        focusCard(resolvePendingFocusTarget(adapter.itemCount))
+        return true
+    }
+
+    private fun canRestoreGridFocus(): Boolean {
+        val page = layout ?: return false
+        return activity?.currentFocus == null || page.root.hasFocus()
+    }
+
+    private fun focusCard(position: Int) {
+        val b = _binding ?: return
+        if (!isResumed || adapter.itemCount == 0) return
+        val target = position.coerceIn(0, adapter.itemCount - 1)
+        val origin = activity?.currentFocus
+        val token = requestToken
+        b.recycler.requestFocusAdapterPositionReliable(
+            position = target,
             smoothScroll = false,
-            isAlive = { _binding != null && isResumed },
+            isAlive = {
+                _binding === b && isResumed && requestToken == token && profile == BiliClient.profileKey() &&
+                    (activity?.currentFocus === origin || canRestoreGridFocus())
+            },
             onFocused = {
-                lastFocusedAdapterPosition = targetPosition
+                lastFocusedAdapterPosition = target
                 clearPendingFocusFlags()
             },
         )
-        return true
     }
 
     private fun resolvePendingFocusTarget(itemCount: Int): Int {
@@ -292,6 +403,7 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     }
 
     private fun clearPendingFocusFlags() {
+        waitingForCards = false
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromContentSwitch = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -316,81 +428,114 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     private fun maybeTriggerInitialLoad() {
         if (initialLoadTriggered) return
         if (!this::adapter.isInitialized) return
-        if (adapter.itemCount != 0) {
+        if (adapter.itemCount != 0 || action != GridAction.NONE || isLoadingMore) {
             initialLoadTriggered = true
             return
         }
         if (binding.swipeRefresh.isRefreshing) return
-        binding.swipeRefresh.isRefreshing = true
         resetAndLoad(fromUserRefresh = false)
         initialLoadTriggered = true
     }
 
-    private fun resetAndLoad(fromUserRefresh: Boolean = false) {
-        isLoadingMore = false
-        nextKey = PgcPagingKey()
-        hasNext = true
-        loadedSeasonIds.clear()
+    private fun cancelRequest() {
         requestToken++
+        request?.cancel()
+        request = null
+        isLoadingMore = false
         dpadGridController?.clearPendingFocusAfterLoadMore()
+        layout?.skeleton?.visibility = View.GONE
+        _binding?.swipeRefresh?.isRefreshing = false
+    }
+
+    private fun resetAndLoad(fromUserRefresh: Boolean = false) {
+        cancelRequest()
+        if (!isResumed || profile != BiliClient.profileKey()) return
         if (fromUserRefresh) {
-            pendingFocusFirstCardAfterRefresh = true
+            captureCurrentFocusedAdapterPosition()
             pendingRestorePosition = null
             clearPendingFocusFlags()
             dpadGridController?.parkFocusForDataSetReset()
         }
-        adapter.submit(emptyList())
         loadNextPage(isRefresh = true)
     }
 
     private fun loadNextPage(isRefresh: Boolean = false) {
-        if (isLoadingMore || !hasNext) return
+        val page = layout ?: return
+        if (isLoadingMore || (!isRefresh && !hasNext) || profile != BiliClient.profileKey()) return
         val token = requestToken
+        val key = if (isRefresh) PgcPagingKey() else nextKey
+        val recycler = page.videoGrid.recycler
         isLoadingMore = true
-        viewLifecycleOwner.lifecycleScope.launch {
+        page.videoGrid.swipeRefresh.isRefreshing = isRefresh || action != GridAction.NONE
+        if (action != GridAction.NONE) page.renderGridAction(action, adapter.itemCount == 0, busy = true)
+        if (adapter.itemCount == 0 && action == GridAction.NONE) page.skeleton.visibility = View.VISIBLE
+        request = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val fetched = source.fetch(nextKey)
-                if (token != requestToken) return@launch
+                val fetched = source.fetch(key)
+                coroutineContext.ensureActive()
+                if (layout !== page || token != requestToken || profile != BiliClient.profileKey()) return@launch
 
+                // Commit the cursor and seen IDs together. A failed refresh keeps both with the old rows.
+                if (isRefresh) {
+                    loadedSeasonIds.clear()
+                    visited.clear()
+                }
+                visited.add(key)
                 nextKey = fetched.nextKey
-                hasNext = fetched.hasNext
-
-                val filtered = fetched.items.filter { loadedSeasonIds.add(it.seasonId) }
-                if (isRefresh) adapter.submit(filtered) else adapter.append(filtered)
-
-                _binding?.let { b ->
-                    b.recycler.postIfAlive(isAlive = { _binding === b && isResumed }) {
-                        if (isRefresh && pendingFocusFirstCardAfterRefresh) {
-                            pendingFocusFirstCardAfterRefresh = false
-                            clearPendingFocusFlags()
-                            pendingRestorePosition = null
-                            lastFocusedAdapterPosition = adapter.itemCount.takeIf { it > 0 }?.let { 0 }
-
-                            val recycler = b.recycler
-                            val isUiAlive = { _binding === b && isResumed }
-                            recycler.requestFocusFirstItemOrSelfAfterRefresh(
-                                itemCount = adapter.itemCount,
-                                smoothScroll = false,
-                                isAlive = isUiAlive,
-                                onDone = { focusedFirstItem ->
-                                    if (focusedFirstItem) lastFocusedAdapterPosition = 0
-                                    dpadGridController?.unparkFocusAfterDataSetReset()
-                                },
-                            )
-                            return@postIfAlive
-                        }
+                hasNext = nextKey.canContinue(fetched.hasNext, visited)
+                val filtered = fetched.items.filter { it.seasonId > 0 && loadedSeasonIds.add(it.seasonId) }
+                val firstNew = if (isRefresh) 0 else adapter.itemCount
+                val fromButton = page.emptyAction.hasFocus() || page.continueLoading.hasFocus()
+                val restoreGrid = fromButton || recycler.hasFocus()
+                if (isRefresh) {
+                    adapter.submit(filtered)
+                    lastFocusedAdapterPosition = if (filtered.isEmpty()) null else 0
+                    if (!restoreGrid && filtered.isNotEmpty()) recycler.scrollToPosition(0)
+                } else if (filtered.isNotEmpty()) {
+                    adapter.append(filtered)
+                } else {
+                    dpadGridController?.restoreFocusAfterLoadFailure()
+                }
+                action = GridAction.afterPage(adapter.itemCount, filtered.size, end = !hasNext, limited = false)
+                if (fromButton && action == GridAction.NONE && isResumed) {
+                    recycler.requestFocus()
+                    dpadGridController?.parkFocusForDataSetReset()
+                }
+                page.renderGridAction(action, adapter.itemCount == 0)
+                recycler.postIfAlive(isAlive = { layout === page && isResumed && token == requestToken && profile == BiliClient.profileKey() }) {
+                    if (isRefresh || fromButton) dpadGridController?.unparkFocusAfterDataSetReset()
+                    if (restoreGrid && canRestoreGridFocus() && adapter.itemCount == 0) {
+                        clearPendingFocusFlags()
+                        page.emptyAction.requestFocus()
+                    } else if (restoreGrid && canRestoreGridFocus() && (isRefresh || fromButton) && action == GridAction.NONE) {
+                        clearPendingFocusFlags()
+                        focusCard(firstNew)
+                    } else {
                         maybeConsumePendingFocusFirstCard()
                         dpadGridController?.consumePendingFocusAfterLoadMore()
                     }
+                    viewport?.scheduleCheck()
                 }
-                restoreFocusIfNeeded()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("PgcRecommend", "load failed source=${source.logName} key=$nextKey", t)
-                context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
+                if (layout !== page || token != requestToken || profile != BiliClient.profileKey()) return@launch
+                action = if (isRefresh) GridAction.RETRY_REFRESH else GridAction.RETRY_PAGE
+                page.renderGridAction(action, adapter.itemCount == 0)
+                dpadGridController?.restoreFocusAfterLoadFailure()
+                dpadGridController?.unparkFocusAfterDataSetReset()
+                if (isResumed && canRestoreGridFocus() && recycler.hasFocus()) {
+                    if (adapter.itemCount == 0) page.emptyAction.requestFocus()
+                    else if (isRefresh) focusCard(lastFocusedAdapterPosition ?: 0)
+                }
+                maybeConsumePendingFocusFirstCard()
+                AppLog.e("PgcRecommend", "load failed source=${source.logName} error=${t.javaClass.simpleName}")
+                if (isResumed) context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {
-                if (token == requestToken) _binding?.swipeRefresh?.isRefreshing = false
-                isLoadingMore = false
+                if (layout === page && token == requestToken) {
+                    page.videoGrid.swipeRefresh.isRefreshing = false
+                    page.skeleton.visibility = View.GONE
+                    isLoadingMore = false
+                }
             }
         }
     }
@@ -406,16 +551,8 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
 
     private fun restoreFocusIfNeeded() {
         val pos = pendingRestorePosition ?: return
-        if (_binding == null) return
-        if (pos < 0 || pos >= adapter.itemCount) return
-        val recycler = binding.recycler
-        recycler.postIfAlive(isAlive = { _binding != null }) {
-            recycler.scrollToPosition(pos)
-            recycler.postIfAlive(isAlive = { _binding != null }) {
-                recycler.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
-                pendingRestorePosition = null
-            }
-        }
+        pendingRestorePosition = null
+        if (pos in 0 until adapter.itemCount && canRestoreGridFocus()) focusCard(pos)
     }
 
     private fun focusSelectedTabIfAvailable(): Boolean {
@@ -464,11 +601,14 @@ class PgcRecommendGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTa
     override fun onDestroyView() {
         initialLoadTriggered = false
         pendingRestorePosition = null
-        pendingFocusFirstCardFromTab = false
-        pendingFocusFirstCardFromContentSwitch = false
+        clearPendingFocusFlags()
+        cancelRequest()
+        viewport?.release()
+        viewport = null
         dpadGridController?.release()
         dpadGridController = null
-        _binding = null
+        binding.recycler.adapter = null
+        layout = null
         super.onDestroyView()
     }
 

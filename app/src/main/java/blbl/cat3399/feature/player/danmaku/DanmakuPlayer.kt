@@ -7,8 +7,10 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.Choreographer
+import blbl.cat3399.core.emote.ReplyEmotePanelRepository
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.model.Danmaku
+import blbl.cat3399.core.prefs.PerformanceProfile
 import blbl.cat3399.feature.player.danmaku.model.RenderSnapshot
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,6 +50,7 @@ internal class DanmakuPlayer(
         )
 
     private val engineMain: DanmakuEngineMainApi
+    private val smoothMode = PerformanceProfile.current(view.context) == PerformanceProfile.SMOOTH
     private val engineAction: DanmakuEngineActionApi
     private val timer = DanmakuTimer()
 
@@ -175,10 +178,12 @@ internal class DanmakuPlayer(
     fun perfSample(): PerfSample = PerfSample(actMs = perfLastActMs, actAtUptimeMs = perfLastActAtUptimeMs)
 
     fun stop() {
+        timer.suspendFrames()
         if (!started) return
         started = false
         releaseSemaphoreIfNeeded()
-        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        // Frame callbacks belong to the action thread's Choreographer, not the main thread's.
+        actionHandler.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
     }
 
     fun release() {
@@ -201,7 +206,7 @@ internal class DanmakuPlayer(
     }
 
     fun updateConfig(config: DanmakuConfig) {
-        latestConfig = config
+        latestConfig = if (smoothMode) config.copy(laneDensity = DanmakuLaneDensity.Sparse) else config
         actionHandler.removeMessages(MSG_OP_CONFIG)
         actionHandler.sendEmptyMessage(MSG_OP_CONFIG)
     }
@@ -221,6 +226,7 @@ internal class DanmakuPlayer(
 
     fun seekTo(positionMs: Long) {
         seekSerial.incrementAndGet()
+        actionHandler.removeMessages(MSG_OP_SEEK)
         actionHandler.obtainMessage(MSG_OP_SEEK, positionMs).sendToTarget()
     }
 
@@ -247,9 +253,7 @@ internal class DanmakuPlayer(
             startIfNeeded()
         } else if (started) {
             // Freeze danmaku on pause/buffering: no need to keep 60fps update loop running.
-            started = false
-            releaseSemaphoreIfNeeded()
-            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            stop()
         }
 
         val frameId = uiFrameId.incrementAndGet()
@@ -294,6 +298,14 @@ internal class DanmakuPlayer(
     }
 
     private inner class ActionHandler(looper: Looper) : Handler(looper) {
+        private var emotesRequested = false
+
+        private fun prepareEmotes(items: List<Danmaku>) {
+            if (emotesRequested || released || !items.any { mayContainEmote(it.text) }) return
+            emotesRequested = true
+            ReplyEmotePanelRepository.warmup(view.context)
+        }
+
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 MSG_FRAME_UPDATE -> {
@@ -330,12 +342,15 @@ internal class DanmakuPlayer(
 
                 MSG_OP_SET -> {
                     @Suppress("UNCHECKED_CAST")
-                    engineAction.setDanmakus(msg.obj as? List<Danmaku> ?: emptyList())
+                    val items = msg.obj as? List<Danmaku> ?: emptyList()
+                    prepareEmotes(items)
+                    engineAction.setDanmakus(items)
                     renderOnceIfPaused()
                 }
 
                 MSG_OP_APPEND -> {
                     val p = msg.obj as? AppendPayload ?: return
+                    prepareEmotes(p.list)
                     engineAction.appendDanmakus(p.list, alreadySorted = p.alreadySorted)
                     if (p.maxItems > 0) engineAction.trimToMax(p.maxItems)
                     renderOnceIfPaused()
@@ -370,15 +385,13 @@ internal class DanmakuPlayer(
                         topInsetPx = viewportTopInsetPx,
                         bottomInsetPx = viewportBottomInsetPx,
                     )
-                    engineAction.seekTo(engineAction.currentPositionMs())
                     renderOnceIfPaused()
                 }
 
                 MSG_OP_CONFIG -> {
                     latestConfig?.let {
                         engineAction.updateConfig(it)
-                        // Reset layout on config changes (text size/speed/area) to keep correctness simple.
-                        engineAction.seekTo(engineAction.currentPositionMs())
+                        // act() rebuilds with the new geometry, including when paused.
                         renderOnceIfPaused()
                     }
                 }
@@ -388,7 +401,6 @@ internal class DanmakuPlayer(
                     Choreographer.getInstance().removeFrameCallback(frameCallback)
                     started = false
                     runCatching { actionThread.quitSafely() }
-                    runCatching { actionThread.join(80L) }
                     engineAction.release()
                     cacheManager.release()
                 }

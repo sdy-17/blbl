@@ -1,5 +1,6 @@
 package blbl.cat3399.feature.settings
 
+import blbl.cat3399.core.image.CoverCache
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -9,6 +10,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -26,7 +28,6 @@ import blbl.cat3399.core.io.DocumentExporter
 import blbl.cat3399.core.io.DocumentPickerContract
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.log.LogExporter
-import blbl.cat3399.core.log.LogUploadClient
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.prefs.AppConfigBackup
 import blbl.cat3399.core.prefs.AppPrefs
@@ -40,6 +41,7 @@ import blbl.cat3399.core.prefs.PlayerCustomShortcutsStore
 import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.Immersive
 import blbl.cat3399.core.ui.popup.AppPopup
+import blbl.cat3399.core.ui.popup.PopupHost
 import blbl.cat3399.core.ui.popup.PopupAction
 import blbl.cat3399.core.ui.popup.PopupActionRole
 import blbl.cat3399.core.update.ApkUpdateFlow
@@ -49,6 +51,7 @@ import blbl.cat3399.feature.player.engine.IjkPlayerPluginUi
 import blbl.cat3399.feature.player.AudioBalanceLevel
 import blbl.cat3399.feature.player.PlaybackSettingChoices
 import blbl.cat3399.feature.player.PlayerCustomShortcutCatalog
+import blbl.cat3399.feature.player.ShortcutGroup
 import blbl.cat3399.feature.risk.GaiaVgateActivity
 import blbl.cat3399.feature.category.CategoryZones
 import blbl.cat3399.feature.custom.CustomPageSearchSourceKind
@@ -61,7 +64,6 @@ import blbl.cat3399.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -96,7 +98,7 @@ class SettingsInteractionHandler(
     private var testUpdateJob: Job? = null
     private var testUpdateCheckJob: Job? = null
     private var exportLogsJob: Job? = null
-    private var uploadLogsJob: Job? = null
+    private var kernelCheckJob: Job? = null
     private var clearCacheJob: Job? = null
     private var cacheSizeJob: Job? = null
     private var configTransferJob: Job? = null
@@ -105,7 +107,6 @@ class SettingsInteractionHandler(
     fun onSectionShown(sectionName: String) {
         when (sectionName) {
             "通用设置" -> updateCacheSize(force = false)
-            "关于应用" -> ensureTestUpdateChecked(force = false, refreshUi = false)
         }
     }
 
@@ -118,7 +119,7 @@ class SettingsInteractionHandler(
         val prefs = BiliClient.prefs
         prefs.gaiaVgateVVoucher = null
         prefs.gaiaVgateVVoucherSavedAtMs = -1L
-        AppToast.show(activity, "验证成功，已写入风控票据")
+        AppToast.show(activity, activity.getString(R.string.verification_success))
         renderer.refreshSection(SettingId.GaiaVgate)
     }
 
@@ -174,7 +175,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = "正在导出日志…",
                 failureLogMessage = "export logs failed",
-                failureToastPrefix = "导出失败",
+                failureToast = R.string.settings_export_failed,
                 work = {
                     LogExporter.exportToUri(
                         context = activity,
@@ -195,7 +196,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = "正在导出日志到本地…",
                 failureLogMessage = "export logs (local) failed",
-                failureToastPrefix = "导出失败",
+                failureToast = R.string.settings_export_failed,
                 work = {
                     LogExporter.exportToLocalFile(
                         context = activity,
@@ -240,9 +241,8 @@ class SettingsInteractionHandler(
             autoFocus = true,
         ) { dialogContext ->
             val tv =
-                LayoutInflater.from(dialogContext)
-                    .inflate(R.layout.view_popup_message, null, false) as TextView
-            tv.text = "可导出当前配置，也可选包含已保存帐号和登录状态；导入时会按文件内容整包覆盖。"
+                PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
+            tv.setText(R.string.settings_transfer_notice)
             tv
         }
     }
@@ -266,7 +266,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = exportStartToast(prepared.mode),
                 failureLogMessage = "export config failed",
-                failureToastPrefix = "导出失败",
+                failureToast = R.string.settings_export_failed,
                 work = {
                     DocumentExporter.exportToUri(
                         context = activity,
@@ -286,7 +286,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = "${exportStartToast(prepared.mode)}到本地…",
                 failureLogMessage = "export config (local) failed",
-                failureToastPrefix = "导出失败",
+                failureToast = R.string.settings_export_failed,
                 work = {
                     DocumentExporter.exportToLocalFile(
                         context = activity,
@@ -311,9 +311,9 @@ class SettingsInteractionHandler(
                 AppLog.i("Settings", "import config picker launched action=${action.intentAction}")
                 return
             } catch (e: ActivityNotFoundException) {
-                AppLog.w("Settings", "import config picker unavailable action=${action.intentAction}", e)
+                AppLog.w("Settings", "import config picker unavailable error=${e.javaClass.simpleName}")
             } catch (t: Throwable) {
-                AppLog.w("Settings", "open import config picker failed action=${action.intentAction}", t)
+                AppLog.w("Settings", "open import config picker failed error=${t.javaClass.simpleName}")
                 AppToast.showLong(activity, "打开导入文件失败")
                 return
             }
@@ -332,7 +332,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = "正在读取配置…",
                 failureLogMessage = "import config read failed",
-                failureToastPrefix = "读取配置失败",
+                failureToast = R.string.settings_read_failed,
                 work = {
                     activity.contentResolver.openInputStream(uri)?.use(AppConfigBackup::read)
                         ?: error("无法读取配置文件")
@@ -368,7 +368,7 @@ class SettingsInteractionHandler(
             launchIoJob(
                 startToast = if (parsed.includesCredentials) "正在导入配置与登录状态…" else "正在导入配置…",
                 failureLogMessage = "apply config failed",
-                failureToastPrefix = "导入失败",
+                failureToast = R.string.settings_import_failed,
                 work = {
                     AppConfigBackup.apply(
                         parsed,
@@ -401,105 +401,6 @@ class SettingsInteractionHandler(
         }
     }
 
-    private fun showUploadLogsDialog() {
-        if (uploadLogsJob?.isActive == true) {
-            AppToast.show(activity, "正在上传…")
-            return
-        }
-
-        AppPopup.confirm(
-            context = activity,
-            title = "上传日志",
-            message =
-                "将日志上传给开发者便于排查问题。\n\n" +
-                    "会随日志附带设备、版本、屏幕和非登录配置元数据，不包含登录 Cookie。\n\n" +
-                    "反馈问题时请带上上传成功后显示的文件名。",
-            positiveText = "上传",
-            negativeText = "取消",
-            cancelable = true,
-            onPositive = { startUploadLogs() },
-        )
-    }
-
-    private fun startUploadLogs() {
-        uploadLogsJob?.cancel()
-        val popup =
-            AppPopup.progress(
-                context = activity,
-                title = "上传日志",
-                status = "准备中…",
-                negativeText = "取消",
-                cancelable = false,
-                onNegative = { uploadLogsJob?.cancel() },
-            )
-
-        uploadLogsJob =
-            activity.lifecycleScope.launch {
-                var exportedFile: File? = null
-                try {
-                    val nowMs = System.currentTimeMillis()
-                    val deviceUuid = BiliClient.prefs.deviceUuid
-                    val epochSeconds = (nowMs / 1000L).coerceAtLeast(0L)
-                    val deviceId8 = deviceUuid.replace("-", "").take(8).ifBlank { "unknown00" }
-                    val fileName = "${epochSeconds}-${deviceId8}.zip"
-
-                    popup?.updateProgress(null)
-                    popup?.updateStatus("打包中…")
-                    val export =
-                        withContext(Dispatchers.IO) {
-                            LogExporter.exportToLocalFile(
-                                context = activity,
-                                nowMs = nowMs,
-                                fileNameOverride = fileName,
-                                extras = ::buildLogExportExtras,
-                            ).also { exportedFile = it.file }
-                        }
-
-                    currentCoroutineContext().ensureActive()
-                    popup?.updateProgress(0)
-                    popup?.updateStatus("上传中… 0%")
-                    var lastPct = -1
-                    var lastUpdateAtMs = 0L
-                    val receipt = withContext(Dispatchers.IO) {
-                        LogUploadClient.uploadZip(
-                            file = export.file,
-                            fileName = export.fileName,
-                            onProgress = { sentBytes, totalBytes ->
-                                if (totalBytes <= 0L) return@uploadZip
-                                val pct = ((sentBytes.coerceAtLeast(0L) * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                val now = System.currentTimeMillis()
-                                if (pct == lastPct && now - lastUpdateAtMs < 80L) return@uploadZip
-                                lastPct = pct
-                                lastUpdateAtMs = now
-                                val hint = "${SettingsText.formatBytes(sentBytes)}/${SettingsText.formatBytes(totalBytes)}"
-                                popup?.updateProgress(pct)
-                                popup?.updateStatus("上传中… ${pct}% $hint")
-                            },
-                        )
-                    }
-
-                    AppLog.i("Settings", "upload logs success file=${export.fileName} key=${receipt.key} id=${receipt.id.orEmpty()} size=${receipt.sizeBytes}")
-
-                    popup?.dismiss()
-                    showFileResultPopup(
-                        title = "上传成功",
-                        fileName = export.fileName,
-                    )
-                } catch (_: CancellationException) {
-                    popup?.dismiss()
-                } catch (t: Throwable) {
-                    popup?.dismiss()
-                    AppLog.w("Settings", "upload logs failed", t)
-                    val msg = t.message?.takeIf { it.isNotBlank() } ?: "未知错误"
-                    AppToast.showLong(activity, "上传失败：$msg")
-                } finally {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        exportedFile?.let { runCatching { it.delete() } }
-                    }
-                }
-            }
-    }
-
     private fun showFileResultPopup(
         title: String,
         fileName: String,
@@ -528,8 +429,7 @@ class SettingsInteractionHandler(
             onRestoreFocus = renderer::restorePendingFocus,
             content = { dialogContext ->
                 val tv =
-                    android.view.LayoutInflater.from(dialogContext)
-                        .inflate(blbl.cat3399.R.layout.view_popup_message, null, false) as TextView
+                    PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
                 tv.text = body
                 tv
             },
@@ -653,11 +553,11 @@ class SettingsInteractionHandler(
             AppLog.i("Settings", "$logTag export picker launched action=${Intent.ACTION_CREATE_DOCUMENT} mimeType=${request.mimeType}")
         } catch (e: ActivityNotFoundException) {
             pendingDocumentExport = null
-            AppLog.w("Settings", "CreateDocument not supported; fallback to local $logTag export", e)
+            AppLog.w("Settings", "CreateDocument unavailable for $logTag error=${e.javaClass.simpleName}")
             onFallbackToLocal()
         } catch (t: Throwable) {
             pendingDocumentExport = null
-            AppLog.w("Settings", "open $logTag export picker failed; fallback to local export", t)
+            AppLog.w("Settings", "open $logTag export picker failed error=${t.javaClass.simpleName}")
             onFallbackToLocal()
         }
     }
@@ -683,7 +583,7 @@ class SettingsInteractionHandler(
     private fun <T> launchIoJob(
         startToast: String,
         failureLogMessage: String,
-        failureToastPrefix: String,
+        @androidx.annotation.StringRes failureToast: Int,
         work: suspend () -> T,
         onSuccess: (T) -> Unit,
     ): Job {
@@ -695,20 +595,27 @@ class SettingsInteractionHandler(
                 .onFailure { t ->
                     // Ignore a cancelled screen, but report an inner export/snapshot timeout.
                     currentCoroutineContext().ensureActive()
-                    AppLog.w("Settings", failureLogMessage, t)
-                    AppToast.showLong(activity, "$failureToastPrefix：${throwableMessage(t)}")
+                    AppLog.w("Settings", "$failureLogMessage error=${t.javaClass.simpleName}")
+                    AppToast.showLong(activity, activity.getString(failureToast))
                 }
         }
-    }
-
-    private fun throwableMessage(t: Throwable): String {
-        return t.message?.takeIf { it.isNotBlank() } ?: "未知错误"
     }
 
     fun onEntryClicked(entry: SettingEntry) {
         val prefs = BiliClient.prefs
         state.pendingRestoreRightId = entry.id
         when (entry.id) {
+            SettingId.CoverCache -> {
+                prefs.coverCacheEnabled = !prefs.coverCacheEnabled
+                renderer.refreshSection(entry.id)
+                if (!prefs.coverCacheEnabled) {
+                    blbl.cat3399.BlblApp.launchIo {
+                        runCatching { CoverCache.clear() }.onFailure {
+                            AppLog.w("Settings", "cover cache cleanup failed", it)
+                        }
+                    }
+                }
+            }
             SettingId.ImageQuality -> {
                 val next =
                     when (prefs.imageQuality) {
@@ -724,6 +631,7 @@ class SettingsInteractionHandler(
                 val options =
                     listOf(
                         blbl.cat3399.core.prefs.AppPrefs.THEME_PRESET_DEFAULT to "默认",
+                        blbl.cat3399.core.prefs.AppPrefs.THEME_PRESET_OCEAN to "深海",
                         blbl.cat3399.core.prefs.AppPrefs.THEME_PRESET_TV_PINK to "小电视粉",
                         blbl.cat3399.core.prefs.AppPrefs.THEME_PRESET_TV_PINK_ILLUSTRATION to "经典",
                     )
@@ -774,6 +682,20 @@ class SettingsInteractionHandler(
             }
 
             SettingId.UserAgent -> showUserAgentDialog(state.currentSectionIndex, entry.id)
+            SettingId.PerformanceMode -> blbl.cat3399.core.prefs.PerformanceProfile.show(activity) { renderer.refreshSection(entry.id) }
+            SettingId.RecommendationRules -> blbl.cat3399.feature.video.RecommendationFilters.showSettings(activity) { renderer.refreshSection(entry.id) }
+            SettingId.PrivateViewing -> {
+                prefs.privateViewing = !prefs.privateViewing
+                renderer.refreshSection(entry.id)
+            }
+            SettingId.DanmakuMerge -> {
+                prefs.danmakuMergeEnabled = !prefs.danmakuMergeEnabled
+                renderer.refreshSection(entry.id)
+            }
+            SettingId.TimelineHeat -> {
+                prefs.timelineHeatEnabled = !prefs.timelineHeatEnabled
+                renderer.refreshSection(entry.id)
+            }
             SettingId.Ipv4OnlyEnabled -> {
                 prefs.ipv4OnlyEnabled = !prefs.ipv4OnlyEnabled
                 evictNetworkConnections()
@@ -791,10 +713,6 @@ class SettingsInteractionHandler(
                     onFallbackToLocal = { exportLogsToLocalFile(prepared) },
                     logTag = "logs",
                 )
-            }
-
-            SettingId.UploadLogs -> {
-                showUploadLogsDialog()
             }
 
             SettingId.AutoUpdateCheckEnabled -> {
@@ -1596,11 +1514,15 @@ class SettingsInteractionHandler(
                 }
             }
 
+            SettingId.AppVersion -> AppPopup.message(
+                activity, "BiliDeck " + BuildConfig.VERSION_NAME,
+                "第三方哔哩哔哩客户端，面向家庭大屏与遥控器。\n\n维护者  " + SettingsConstants.MAINTAINER +
+                    "\n应用 ID  " + BuildConfig.APPLICATION_ID + "\n构建编号  " + BuildConfig.VERSION_CODE +
+                    "\n\n日志只在本机保存。应用可自动从家庭后台检查新版本，安装前会请你确认。",
+            )
+            SettingId.UsageTips -> AppPopup.message(activity, "BiliDeck 使用指南", activity.getString(R.string.bilideck_help))
+            SettingId.OpenSource -> AppPopup.message(activity, "开源致谢", activity.getString(R.string.bilideck_credits))
             SettingId.ProjectUrl -> showProjectDialog()
-
-            SettingId.QqGroup -> {
-                copyToClipboard(label = "QQ交流群", text = SettingsConstants.QQ_GROUP, toastText = "已复制群号：${SettingsConstants.QQ_GROUP}")
-            }
 
             SettingId.PlayerKernelCheck -> handlePlayerKernelCheck()
 
@@ -1610,13 +1532,9 @@ class SettingsInteractionHandler(
                         AppToast.show(activity, "正在检查更新…")
                     }
 
-                    is TestUpdateCheckState.UpdateAvailable -> {
-                        ApkUpdateFlow.showUpdatePrompt(activity, checkState.update) { selectedUpdate ->
-                            startTestUpdateDownload(selectedUpdate.versionName)
-                        }
-                    }
+                    is TestUpdateCheckState.UpdateAvailable -> offerSettingsUpdate(checkState.update)
 
-                    else -> ensureTestUpdateChecked(force = true, refreshUi = true, promptIfUpdate = true)
+                    else -> checkForUpdate()
                 }
             }
 
@@ -1625,22 +1543,12 @@ class SettingsInteractionHandler(
     }
 
     private fun handlePlayerKernelCheck() {
-        when (IjkPlayerPlugin.status(activity)) {
-            IjkPlayerPlugin.InstallStatus.Unsupported -> {
-                AppToast.showLong(activity, "当前设备不支持 IjkPlayer（ABI=${Build.SUPPORTED_ABIS.joinToString()}）")
-            }
-
-            IjkPlayerPlugin.InstallStatus.Installed -> {
-                AppToast.show(activity, "播放器内核已是最新")
-            }
-
-            IjkPlayerPlugin.InstallStatus.NotInstalled,
-            IjkPlayerPlugin.InstallStatus.NeedsUpdate,
-            -> {
-                IjkPlayerPluginUi.ensureInstalled(activity) {
-                    renderer.refreshAboutSectionKeepPosition()
-                }
-            }
+        if (kernelCheckJob?.isActive == true) return
+        kernelCheckJob = activity.lifecycleScope.launch {
+            val abi = IjkPlayerPlugin.verifyBundledKernel(activity)
+            renderer.refreshAboutSectionKeepPosition()
+            val ijk = if (abi != null) "IjkPlayer  已通过本机加载检测 · $abi" else "IjkPlayer  当前设备不可用，播放时使用 ExoPlayer"
+            AppPopup.message(activity, "播放组件", "ExoPlayer  已内置\n$ijk\n\n" + SettingsText.hardDecoderSupportText())
         }
     }
 
@@ -1927,7 +1835,7 @@ class SettingsInteractionHandler(
                     },
                 ) { dialogContext ->
                     val recycler =
-                        (LayoutInflater.from(dialogContext).inflate(blbl.cat3399.R.layout.view_popup_choice_list, null, false) as RecyclerView).apply {
+                        (PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_choice_list) as RecyclerView).apply {
                             layoutManager = LinearLayoutManager(dialogContext)
                             itemAnimator = null
                         }
@@ -1974,7 +1882,7 @@ class SettingsInteractionHandler(
                 var captureView: TextView? = null
                 AppPopup.custom(
                     context = activity,
-                    title = "请按下要绑定的按键",
+                    title = activity.getString(R.string.shortcut_bind_title),
                     cancelable = true,
                     actions = emptyList(),
                     preferredActionRole = null,
@@ -1987,10 +1895,9 @@ class SettingsInteractionHandler(
                     },
                 ) { dialogContext ->
                     val tv =
-                        LayoutInflater.from(dialogContext)
-                            .inflate(blbl.cat3399.R.layout.view_player_custom_shortcut_key_capture, null, false) as TextView
+                        PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_player_custom_shortcut_key_capture) as TextView
                     captureView = tv
-                    tv.text = "请按下要绑定的按键\n（返回键取消）"
+                    tv.setText(R.string.shortcut_bind_prompt)
                     tv.setOnKeyListener { _, keyCode, event ->
                         if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                         if (event.repeatCount > 0) return@setOnKeyListener true
@@ -2007,8 +1914,8 @@ class SettingsInteractionHandler(
                                     KeyEvent.KEYCODE_DPAD_CENTER,
                                     KeyEvent.KEYCODE_ENTER,
                                     KeyEvent.KEYCODE_NUMPAD_ENTER,
-                                    -> "确认键不允许绑定，请换用其他按键"
-                                    else -> "该按键不允许绑定"
+                                    -> activity.getString(R.string.shortcut_confirm_reserved)
+                                    else -> activity.getString(R.string.shortcut_unavailable)
                                 }
                             AppToast.show(activity, msg)
                             return@setOnKeyListener true
@@ -2027,21 +1934,46 @@ class SettingsInteractionHandler(
                 keyCode: Int,
                 trigger: PlayerCustomShortcutTrigger,
                 currentAction: PlayerCustomShortcutAction?,
+                selected: ShortcutGroup = PlayerCustomShortcutCatalog.groupFor(currentAction?.type),
             ) {
                 var forward = false
-                val options = PlayerCustomShortcutCatalog.actionOptions()
+                val groups = ShortcutGroup.entries
+                AppPopup.singleChoice(
+                    context = activity,
+                    title = "动作分类（${keyLabel(keyCode)} · ${triggerLabel(trigger)}）",
+                    items = groups.map { it.title },
+                    checkedIndex = groups.indexOf(selected),
+                    onDismiss = {
+                        if (!forward) showManager(focusKeyCode = keyCode, focusTrigger = trigger)
+                    },
+                ) { which, _ ->
+                    val group = groups.getOrNull(which) ?: return@singleChoice
+                    forward = true
+                    showGroupActions(keyCode, trigger, currentAction, group)
+                }
+            }
+
+            private fun showGroupActions(
+                keyCode: Int,
+                trigger: PlayerCustomShortcutTrigger,
+                currentAction: PlayerCustomShortcutAction?,
+                group: ShortcutGroup,
+                selectedType: String? = currentAction?.type,
+            ) {
+                var forward = false
+                val options = PlayerCustomShortcutCatalog.optionsFor(group)
 
                 val checked =
-                    options.indexOfFirst { it.type == currentAction?.type }
+                    options.indexOfFirst { it.type == selectedType }
                         .takeIf { it >= 0 } ?: 0
 
                 AppPopup.singleChoice(
                     context = activity,
-                    title = "选择动作（${keyLabel(keyCode)} · ${triggerLabel(trigger)}）",
+                    title = "${group.title}（${keyLabel(keyCode)} · ${triggerLabel(trigger)}）",
                     items = options.map { it.label },
                     checkedIndex = checked,
                     onDismiss = {
-                        if (!forward) showManager(focusKeyCode = keyCode, focusTrigger = trigger)
+                        if (!forward) showActionPicker(keyCode, trigger, currentAction, group)
                     },
                 ) { which, _ ->
                     val picked = options.getOrNull(which) ?: return@singleChoice
@@ -2069,7 +2001,9 @@ class SettingsInteractionHandler(
                 val title = "${keyLabel(keyCode)}（${triggerLabel(trigger)}）→ ${PlayerCustomShortcutCatalog.actionTitle(actionType)}"
 
                 fun cancelBackToActionPicker() {
-                    if (!forward) showActionPicker(keyCode = keyCode, trigger = trigger, currentAction = currentAction)
+                    if (!forward) showGroupActions(
+                        keyCode, trigger, currentAction, PlayerCustomShortcutCatalog.groupFor(actionType), actionType,
+                    )
                 }
 
                 val config =
@@ -2118,8 +2052,23 @@ class SettingsInteractionHandler(
                 ) { which, _ ->
                     val picked = items.getOrNull(which) ?: return@singleChoice
                     forward = true
-                    removeBinding(picked.keyCode, picked.trigger)
-                    showManager()
+                    var removed = false
+                    AppPopup.confirm(
+                        context = activity,
+                        title = "删除这条快捷键？",
+                        message = bindingLabel(picked),
+                        positiveText = "删除",
+                        preferCancel = true,
+                        onPositive = {
+                            removed = true
+                            removeBinding(picked.keyCode, picked.trigger)
+                            val next = loadShortcuts().getOrNull(which.coerceAtMost(items.size - 2))
+                            showManager(focusKeyCode = next?.keyCode, focusTrigger = next?.trigger)
+                        },
+                        onDismiss = {
+                            if (!removed) showDeletePicker(picked.keyCode, picked.trigger)
+                        },
+                    )
                 }
             }
 
@@ -2132,6 +2081,7 @@ class SettingsInteractionHandler(
                     context = activity,
                     title = "清空快捷键",
                     message = "确定清空所有自定义播放快捷键？",
+                    preferCancel = true,
                     positiveText = "清空",
                     negativeText = "取消",
                     cancelable = true,
@@ -2281,14 +2231,13 @@ class SettingsInteractionHandler(
                     },
                 ) { dialogContext ->
                     if (tabs.isEmpty()) {
-                        return@custom (LayoutInflater.from(dialogContext)
-                            .inflate(blbl.cat3399.R.layout.view_popup_message, null, false) as TextView).apply {
+                        return@custom (PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView).apply {
                             text = "暂无内容，按“添加”选择内容来源。"
                         }
                     }
 
                     val recycler =
-                        (LayoutInflater.from(dialogContext).inflate(blbl.cat3399.R.layout.view_popup_choice_list, null, false) as RecyclerView).apply {
+                        (PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_choice_list) as RecyclerView).apply {
                             layoutManager = LinearLayoutManager(dialogContext)
                             itemAnimator = null
                         }
@@ -2553,17 +2502,17 @@ class SettingsInteractionHandler(
         AppPopup.input(
             context = activity,
             title = "空降助手服务器地址",
-            initial = prefs.playerAutoSkipServerBaseUrl,
-            hint = "例如 https://bsbsb.top",
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            initial = "",
+            hint = activity.getString(R.string.settings_server_hint),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
             minLines = 1,
             positiveText = "保存",
             negativeText = "取消",
             neutralText = "恢复默认",
             validate = { text ->
                 val normalized = AppPrefs.normalizePlayerAutoSkipServerBaseUrl(text)
-                if (normalized == null) {
-                    AppToast.show(activity, "请输入有效的 http:// 或 https:// 地址")
+                if (text.isBlank() || normalized == null) {
+                    AppToast.show(activity, activity.getString(R.string.settings_server_invalid))
                     false
                 } else {
                     true
@@ -2703,7 +2652,8 @@ class SettingsInteractionHandler(
         AppPopup.confirm(
             context = activity,
             title = "清理缓存",
-            message = "确定清理缓存？",
+            message = "将清理临时文件、图片和字幕缓存。直播收藏、时间书签和账号不受影响。",
+            preferCancel = true,
             positiveText = "清理",
             negativeText = "取消",
             cancelable = true,
@@ -2726,26 +2676,34 @@ class SettingsInteractionHandler(
         clearCacheJob =
             activity.lifecycleScope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
+                    blbl.cat3399.core.image.ImageLoader.clearMemory()
+                    blbl.cat3399.core.emote.EmoteBitmapLoader.trimMemory(background = true)
+                    val allCleared = withContext(Dispatchers.IO) {
                         val dirs = listOfNotNull(activity.cacheDir, activity.externalCacheDir)
+                        var ok = runCatching { CoverCache.clear() }.isSuccess
                         for (dir in dirs) {
                             for (child in (dir.listFiles() ?: emptyArray())) {
-                                currentCoroutineContext().ensureActive()
-                                runCatching { child.deleteRecursively() }
+                                if (child.name == CoverCache.DIRECTORY && dir == activity.cacheDir) continue
+                                for (file in child.walkBottomUp().onFail { _, _ -> ok = false }) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (!file.delete() && file.exists()) ok = false
+                                }
                             }
                         }
+                        ok
                     }
 
                     popup?.dismiss()
-                    AppToast.show(activity, "已清理缓存")
-                    state.cacheSizeBytes = 0L
+                    AppToast.show(activity, if (allCleared) "已清理缓存" else "部分缓存仍在使用，请稍后重试")
+                    state.cacheSizeBytes = null
                     renderer.showSection(sectionIndex, focusId = focusId)
                     updateCacheSize(force = true)
                 } catch (_: CancellationException) {
                     popup?.dismiss()
                     AppToast.show(activity, "已取消")
+                    updateCacheSize(force = true)
                 } catch (t: Throwable) {
-                    AppLog.w("Settings", "clear cache failed: ${t.message}", t)
+                    AppLog.w("Settings", "clear cache failed error=${t.javaClass.simpleName}")
                     popup?.dismiss()
                     AppToast.showLong(activity, "清理失败")
                 }
@@ -2770,12 +2728,13 @@ class SettingsInteractionHandler(
             }
     }
 
-    private fun dirChildrenSizeBytes(dir: File): Long {
+    private suspend fun dirChildrenSizeBytes(dir: File): Long {
         val children = dir.listFiles() ?: return 0L
         var total = 0L
         val stack = ArrayDeque<File>(children.size)
         for (child in children) stack.add(child)
         while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
             val file = stack.removeLast()
             if (!file.exists()) continue
             if (file.isFile) {
@@ -2788,75 +2747,70 @@ class SettingsInteractionHandler(
         return total.coerceAtLeast(0L)
     }
 
-    private fun ensureTestUpdateChecked(force: Boolean, refreshUi: Boolean = true, promptIfUpdate: Boolean = false) {
+    private fun checkForUpdate() {
+        if (!ApkUpdater.enabled || !ApkUpdater.hasUpdateKey) return
         if (testUpdateJob?.isActive == true) return
         if (testUpdateCheckJob?.isActive == true) return
         if (state.testUpdateCheckState is TestUpdateCheckState.Checking) return
 
-        val now = System.currentTimeMillis()
-        val last = state.testUpdateCheckedAtMs
-        val hasFreshResult =
-            !force &&
-                last > 0 &&
-                now - last < SettingsConstants.UPDATE_CHECK_TTL_MS &&
-                state.testUpdateCheckState !is TestUpdateCheckState.Idle &&
-                state.testUpdateCheckState !is TestUpdateCheckState.Checking
-        if (hasFreshResult) return
-
         state.testUpdateCheckState = TestUpdateCheckState.Checking
-        if (refreshUi) renderer.refreshAboutSectionKeepPosition()
+        renderer.refreshAboutSectionKeepPosition()
+        val requestedSection = state.sectionRenderToken
 
         testUpdateCheckJob =
             activity.lifecycleScope.launch {
                 try {
                     val update = ApkUpdater.fetchLatestUpdate()
                     val latest = update.versionName
-                    val current = BuildConfig.VERSION_NAME
                     state.testUpdateCheckState =
-                        if (ApkUpdater.isRemoteNewer(latest, current)) {
+                        if (ApkUpdater.isRemoteNewer(update)) {
                             TestUpdateCheckState.UpdateAvailable(update)
                         } else {
                             TestUpdateCheckState.Latest(latest)
                         }
-                    state.testUpdateCheckedAtMs = System.currentTimeMillis()
-                    if (promptIfUpdate && state.testUpdateCheckState is TestUpdateCheckState.UpdateAvailable) {
-                        ApkUpdateFlow.showUpdatePrompt(activity, update) { selectedUpdate ->
-                            startTestUpdateDownload(selectedUpdate.versionName)
-                        }
-                    }
+                    state.testUpdateCheckedAtMs = SystemClock.elapsedRealtime()
                 } catch (_: CancellationException) {
                     return@launch
-                } catch (t: Throwable) {
-                    state.testUpdateCheckState = TestUpdateCheckState.Error(t.message ?: "检查失败")
-                    state.testUpdateCheckedAtMs = System.currentTimeMillis()
+                } catch (error: Exception) {
+                    state.testUpdateCheckState = when (error) {
+                        is ApkUpdater.NoPublishedReleaseException -> TestUpdateCheckState.Unavailable(activity.getString(R.string.update_not_published))
+                        is ApkUpdater.InvalidUpdateKeyException -> TestUpdateCheckState.Unavailable(activity.getString(R.string.update_key_invalid))
+                        is ApkUpdater.UnverifiedUpdateException -> TestUpdateCheckState.Unavailable(activity.getString(R.string.update_unverified))
+                        else -> TestUpdateCheckState.Error
+                    }
+                    state.testUpdateCheckedAtMs = -1L
                 }
+                val stayedOnPage = requestedSection == state.sectionRenderToken
                 renderer.refreshAboutSectionKeepPosition()
+                val available = state.testUpdateCheckState as? TestUpdateCheckState.UpdateAvailable
+                if (stayedOnPage && available != null) offerSettingsUpdate(available.update)
             }
     }
 
-    private fun startTestUpdateDownload(latestVersionHint: String? = null) {
-        if (testUpdateJob?.isActive == true) {
-            AppToast.show(activity, "正在下载更新…")
-            return
-        }
+    private fun offerSettingsUpdate(update: ApkUpdater.RemoteUpdate) {
+        val section = state.sectionRenderToken
+        activity.offerCheckedUpdate(
+            update = update,
+            checkedAtMs = state.testUpdateCheckedAtMs,
+            samePage = { section == state.sectionRenderToken && clearCacheJob?.isActive != true },
+            recheck = ::checkForUpdate,
+            download = ::startTestUpdateDownload,
+        )
+    }
 
-        testUpdateJob =
-            ApkUpdateFlow.startDownloadAndInstall(
-                activity = activity,
-                latestVersionHint = latestVersionHint,
-                apkUrl = latestVersionHint?.let(ApkUpdater::apkUrlFor),
-            ) { latestVersion, isNewer ->
-                if (!isNewer && latestVersionHint == null) state.testUpdateCheckState = TestUpdateCheckState.Latest(latestVersion)
-                state.testUpdateCheckedAtMs = System.currentTimeMillis()
+    private fun startTestUpdateDownload(update: ApkUpdater.RemoteUpdate) {
+        if (testUpdateJob?.isActive == true) return
+        testUpdateJob = ApkUpdateFlow.startDownloadAndInstall(activity, update, onInvalidUpdate = {
+            if (state.invalidateUpdate(update, activity.getString(R.string.update_unverified))) {
                 renderer.refreshAboutSectionKeepPosition()
             }
-                ?: return
+        })
     }
 
     private fun showProjectDialog() {
         AppPopup.custom(
             context = activity,
-            title = "项目地址",
+            title = "BiliDeck 项目主页",
             cancelable = true,
             actions =
                 listOf(
@@ -2869,8 +2823,7 @@ class SettingsInteractionHandler(
             preferredActionRole = PopupActionRole.POSITIVE,
             content = { dialogContext ->
                 val tv =
-                    android.view.LayoutInflater.from(dialogContext)
-                        .inflate(blbl.cat3399.R.layout.view_popup_message, null, false) as TextView
+                    PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
                 tv.text = SettingsConstants.PROJECT_URL
                 tv
             },
@@ -2892,7 +2845,7 @@ class SettingsInteractionHandler(
             return
         }
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        AppToast.show(activity, toastText ?: "已复制：$text")
+        AppToast.show(activity, toastText ?: "已复制$label")
     }
 
     private fun upsertGaiaVtokenCookie(token: String) {
@@ -2921,50 +2874,54 @@ class SettingsInteractionHandler(
         val savedAt = prefs.gaiaVgateVVoucherSavedAtMs
 
         val msg =
-            buildString {
-                append("用于处理播放接口返回 v_voucher 的人机验证（极验）。")
-                append("\n\n")
-                append("当前票据：")
-                append(if (tokenOk) "有效" else "无/已过期")
-                if (tokenOk && expiresAt > 0L) {
-                    append("\n")
-                    append("过期时间：").append(android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", expiresAt))
+            buildList {
+                if (tokenOk) {
+                    val expiry = android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", expiresAt)
+                    add(activity.getString(R.string.verification_valid_until, expiry))
                 }
-                append("\n\n")
-                append("v_voucher：")
-                append(if (hasVoucher) "已记录" else "暂无")
-                if (hasVoucher && savedAt > 0L) {
-                    append("\n")
-                    append("记录时间：").append(android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", savedAt))
+                if (hasVoucher) {
+                    add(activity.getString(R.string.verification_pending))
+                    if (savedAt > 0L) {
+                        val received = android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", savedAt)
+                        add(activity.getString(R.string.verification_received, received))
+                    }
+                } else if (!tokenOk) {
+                    add(activity.getString(R.string.verification_missing))
                 }
-            }
+            }.joinToString("\n")
 
         AppPopup.custom(
             context = activity,
-            title = "风控验证",
+            title = activity.getString(R.string.verification_title),
             cancelable = true,
             actions =
-                listOf(
-                    PopupAction(role = PopupActionRole.NEGATIVE, text = "关闭"),
-                    PopupAction(role = PopupActionRole.NEUTRAL, text = "编辑 v_voucher") {
-                        showGaiaVgateVoucherDialog(sectionIndex, focusId)
-                    },
-                    PopupAction(role = PopupActionRole.POSITIVE, text = if (hasVoucher) "开始验证" else "粘贴 v_voucher") {
-                        if (hasVoucher) {
-                            gaiaVgateLauncher.launch(
-                                Intent(activity, GaiaVgateActivity::class.java)
-                                    .putExtra(GaiaVgateActivity.EXTRA_V_VOUCHER, vVoucher),
-                            )
-                        } else {
-                            showGaiaVgateVoucherDialog(sectionIndex, focusId)
-                        }
-                    },
-                ),
+                buildList {
+                    add(PopupAction(role = PopupActionRole.NEGATIVE, text = activity.getString(R.string.action_close)))
+                    if (hasVoucher) {
+                        add(
+                            PopupAction(role = PopupActionRole.NEUTRAL, text = activity.getString(R.string.verification_edit)) {
+                                showGaiaVgateVoucherDialog(sectionIndex, focusId)
+                            },
+                        )
+                    }
+                    val action = if (hasVoucher) R.string.verification_start else R.string.verification_paste
+                    add(
+                        PopupAction(role = PopupActionRole.POSITIVE, text = activity.getString(action)) {
+                            if (hasVoucher) {
+                                gaiaVgateLauncher.launch(
+                                    Intent(activity, GaiaVgateActivity::class.java)
+                                        .putExtra(GaiaVgateActivity.EXTRA_V_VOUCHER, vVoucher),
+                                )
+                            } else {
+                                showGaiaVgateVoucherDialog(sectionIndex, focusId)
+                            }
+                        },
+                    )
+                },
             preferredActionRole = PopupActionRole.POSITIVE,
             content = { dialogContext ->
                 val tv =
-                    android.view.LayoutInflater.from(dialogContext)
-                        .inflate(blbl.cat3399.R.layout.view_popup_message, null, false) as TextView
+                    PopupHost.from(activity).inflateContent(dialogContext, R.layout.view_popup_message) as TextView
                 tv.text = msg
                 tv
             },
@@ -2975,25 +2932,28 @@ class SettingsInteractionHandler(
         val prefs = BiliClient.prefs
         AppPopup.input(
             context = activity,
-            title = "编辑 v_voucher",
-            initial = prefs.gaiaVgateVVoucher.orEmpty(),
-            hint = "粘贴 v_voucher",
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL,
+            title = activity.getString(R.string.verification_edit),
+            initial = "",
+            hint = activity.getString(R.string.verification_paste),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
             minLines = 1,
-            positiveText = "保存",
-            negativeText = "取消",
-            neutralText = "清除",
+            positiveText = activity.getString(R.string.action_save),
+            negativeText = activity.getString(R.string.action_cancel),
+            neutralText = activity.getString(R.string.action_clear),
+            validate = { text ->
+                if (text.isBlank()) AppToast.show(activity, activity.getString(R.string.verification_paste))
+                text.isNotBlank()
+            },
             onPositive = { text ->
-                val v = text.trim()
-                prefs.gaiaVgateVVoucher = v.takeIf { it.isNotBlank() }
-                prefs.gaiaVgateVVoucherSavedAtMs = if (v.isNotBlank()) System.currentTimeMillis() else -1L
-                AppToast.show(activity, if (v.isNotBlank()) "已保存 v_voucher" else "已清除 v_voucher")
+                prefs.gaiaVgateVVoucher = text.trim()
+                prefs.gaiaVgateVVoucherSavedAtMs = System.currentTimeMillis()
+                AppToast.show(activity, activity.getString(R.string.verification_saved))
                 renderer.showSection(sectionIndex, focusId = focusId)
             },
             onNeutral = {
                 prefs.gaiaVgateVVoucher = null
                 prefs.gaiaVgateVVoucherSavedAtMs = -1L
-                AppToast.show(activity, "已清除 v_voucher")
+                AppToast.show(activity, activity.getString(R.string.verification_cleared))
                 renderer.showSection(sectionIndex, focusId = focusId)
             },
         )

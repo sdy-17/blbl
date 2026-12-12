@@ -35,13 +35,15 @@ internal class VideoCommentsPanelController(
     private val views: VideoCommentsPanelViews,
     private val oidProvider: () -> Long?,
     private val upMidProvider: () -> Long,
-    private val imageViewer: VideoCommentImageViewerController?,
+    private var imageViewer: VideoCommentImageViewerController?,
     private val isActive: () -> Boolean,
+    private val createImageViewer: (() -> VideoCommentImageViewerController)? = null,
 ) {
     private val dataSource = VideoCommentDataSource(upMidProvider)
     private var commentSort: Int = VIDEO_COMMENT_SORT_HOT
     private var commentsFetchJob: Job? = null
     private var commentsFetchToken: Int = 0
+    private var imageRequest = 0L
     private val commentsState = VideoCommentRootPagingState()
     private val expandedRpids = HashSet<Long>()
 
@@ -80,6 +82,7 @@ internal class VideoCommentsPanelController(
     }
 
     fun clearTransientUi() {
+        imageRequest++
         imageViewer?.close(restoreFocus = false)
         expandedRpids.clear()
         (views.comments.adapter as? VideoCommentsAdapter)?.invalidateSizing()
@@ -87,6 +90,7 @@ internal class VideoCommentsPanelController(
     }
 
     fun showRoot() {
+        imageRequest++
         views.comments.visibility = View.VISIBLE
         views.thread.visibility = View.GONE
         views.sortRow.visibility = View.VISIBLE
@@ -113,7 +117,7 @@ internal class VideoCommentsPanelController(
     fun focusRoot(targetRpid: Long? = null) {
         val safeRpid = targetRpid?.takeIf { it > 0L }
         views.comments.post {
-            if (!isActive()) return@post
+            if (!isActive() || isThreadVisible() || isImageViewerVisible()) return@post
             if (safeRpid != null && focusCommentInRootList(rpid = safeRpid)) {
                 return@post
             }
@@ -133,7 +137,7 @@ internal class VideoCommentsPanelController(
 
     fun focusThread() {
         views.thread.post {
-            if (!isActive()) return@post
+            if (!isActive() || !isThreadVisible() || isImageViewerVisible()) return@post
             val child = views.thread.getChildAt(0)
             (child ?: views.thread).requestFocus()
         }
@@ -147,10 +151,7 @@ internal class VideoCommentsPanelController(
         imageViewer?.dispatchKeyEvent(event) == true
 
     fun handleBack(): Boolean {
-        if (imageViewer?.isVisible() == true) {
-            imageViewer.close()
-            return true
-        }
+        if (imageViewer?.handleBack() == true) return true
         if (isThreadVisible()) {
             showRoot()
             focusRoot(targetRpid = threadState.consumeReturnFocusRpid())
@@ -188,8 +189,7 @@ internal class VideoCommentsPanelController(
         val commentsAdapter =
             VideoCommentsAdapter(
                 expandedRpids = expandedRpids,
-                onClick = { item -> onRootCommentClick(item) },
-                onTouchClick = { item -> onRootCommentTouchClick(item) },
+                onClick = ::onRootCommentClick,
                 onPictureClick = { item, index -> openItemPictures(item, index, requireThreadVisible = false) },
                 onLongClick = { item -> onRootCommentLongClick(item) },
             )
@@ -216,7 +216,7 @@ internal class VideoCommentsPanelController(
         val threadAdapter =
             VideoCommentsAdapter(
                 expandedRpids = expandedRpids,
-                onClick = { item -> onThreadCommentClick(item) },
+                onClick = { item, _ -> onThreadCommentClick(item) },
                 onPictureClick = { item, index -> openItemPictures(item, index, requireThreadVisible = true) },
             )
         views.thread.adapter = threadAdapter
@@ -261,7 +261,7 @@ internal class VideoCommentsPanelController(
                     },
                 config =
                     DpadGridController.Config(
-                        isEnabled = { isActive() && !isThreadVisible() },
+                        isEnabled = { isActive() && !isImageViewerVisible() && !isThreadVisible() },
                         enableCenterLongPressToLongClick = true,
                     ),
             ).also { it.install() }
@@ -285,13 +285,14 @@ internal class VideoCommentsPanelController(
                     },
                 config =
                     DpadGridController.Config(
-                        isEnabled = { isActive() && isThreadVisible() },
+                        isEnabled = { isActive() && !isImageViewerVisible() && isThreadVisible() },
                         enableCenterLongPressToLongClick = true,
                     ),
             ).also { it.install() }
     }
 
     private fun cancelJobs() {
+        imageRequest++
         commentsFetchJob?.cancel()
         commentsFetchJob = null
         commentsFetchToken++
@@ -300,24 +301,14 @@ internal class VideoCommentsPanelController(
         threadFetchToken++
     }
 
-    private fun onRootCommentClick(item: VideoCommentItem) {
+    private fun onRootCommentClick(item: VideoCommentItem, touchMode: Boolean) {
         if (!isActive() || isThreadVisible()) return
 
-        val hasPictures = item.pictures.isNotEmpty() || item.noteCvid > 0L
-        if (hasPictures) {
+        if (item.openPicturesOnClick(touchMode)) {
             openItemPictures(item, startIndex = 0, requireThreadVisible = false)
             return
         }
 
-        if (item.replyCount <= 0) {
-            AppToast.show(context, context.getString(R.string.player_comment_thread_empty))
-            return
-        }
-        openThread(rootRpid = item.rpid)
-    }
-
-    private fun onRootCommentTouchClick(item: VideoCommentItem) {
-        if (!isActive() || isThreadVisible()) return
         if (item.replyCount <= 0) {
             AppToast.show(context, context.getString(R.string.player_comment_thread_empty))
             return
@@ -351,16 +342,21 @@ internal class VideoCommentsPanelController(
         startIndex: Int,
         requireThreadVisible: Boolean,
     ) {
-        val viewer = imageViewer ?: return
+        if (!isActive() || isImageViewerVisible() || requireThreadVisible != isThreadVisible()) return
+        val viewer = imageViewer ?: createImageViewer?.invoke()?.also { imageViewer = it } ?: return
+        val request = ++imageRequest
         if (item.pictures.isNotEmpty()) {
             viewer.open(pictures = item.pictures, startIndex = startIndex)
             return
         }
         AppToast.show(context, "加载图片中…")
         NoteImageRepository.load(item.noteCvid) { images ->
-            if (!isActive()) return@load
+            if (imageRequest != request || !isActive() || item.oid != oidProvider()) return@load
             if (requireThreadVisible != isThreadVisible()) return@load
-            if (images.isEmpty()) return@load
+            if (images.isEmpty()) {
+                AppToast.show(context, context.getString(R.string.comment_image_unavailable))
+                return@load
+            }
             viewer.open(
                 pictures = images.map { it.toVideoCommentPicture() },
                 startIndex = startIndex,
@@ -400,6 +396,8 @@ internal class VideoCommentsPanelController(
 
         views.comments.scrollToPosition(targetPos)
         views.comments.post {
+            if (!isActive() || isThreadVisible() || isImageViewerVisible()) return@post
+            if (commentsState.items.getOrNull(targetPos)?.rpid != rpid) return@post
             views.comments.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
         }
         return true
@@ -428,6 +426,7 @@ internal class VideoCommentsPanelController(
     }
 
     private fun reloadComments() {
+        imageRequest++
         val oid = oidProvider()?.takeIf { it > 0L }
         if (oid == null) {
             AppToast.show(context, context.getString(R.string.player_comment_no_aid))
@@ -462,6 +461,8 @@ internal class VideoCommentsPanelController(
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
+                    if (token != commentsFetchToken || oidProvider() != oid) return@launch
+                    commentsDpadController?.restoreFocusAfterLoadFailure()
                     AppLog.w(LOG_TAG, "reloadComments failed oid=$oid sort=$commentSort", t)
                     AppToast.show(context, commentLoadErrorMessage(t))
                     if (commentsState.items.isEmpty()) {
@@ -493,16 +494,19 @@ internal class VideoCommentsPanelController(
                     if (token != commentsFetchToken) return@launch
                     if (oidProvider()?.takeIf { it > 0L } != oid) return@launch
 
-                    if (!commentsState.append(nextPage = nextPage, pageData = pageData)) {
-                        commentsDpadController?.clearPendingFocusAfterLoadMore()
+                    val fresh = commentsState.append(nextPage = nextPage, pageData = pageData)
+                    if (fresh.isEmpty()) {
+                        commentsDpadController?.restoreFocusAfterLoadFailure()
                         return@launch
                     }
-                    (views.comments.adapter as? VideoCommentsAdapter)?.appendItems(pageData.items)
+                    (views.comments.adapter as? VideoCommentsAdapter)?.appendItems(fresh)
                     views.comments.postIfAlive(isAlive = { isActive() }) {
                         commentsDpadController?.consumePendingFocusAfterLoadMore()
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
+                    if (token != commentsFetchToken || oidProvider() != oid) return@launch
+                    commentsDpadController?.restoreFocusAfterLoadFailure()
                     AppLog.w(LOG_TAG, "loadMoreComments failed oid=$oid sort=$commentSort page=$nextPage", t)
                     AppToast.show(context, commentLoadErrorMessage(t))
                 } finally {
@@ -512,6 +516,7 @@ internal class VideoCommentsPanelController(
     }
 
     private fun reloadThread() {
+        imageRequest++
         val oid = oidProvider()?.takeIf { it > 0L } ?: return
         val root = threadState.rootRpid.takeIf { it > 0L } ?: return
 
@@ -548,6 +553,8 @@ internal class VideoCommentsPanelController(
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
+                    if (token != threadFetchToken || oidProvider() != oid || threadState.rootRpid != root) return@launch
+                    threadDpadController?.restoreFocusAfterLoadFailure()
                     AppToast.show(context, commentLoadErrorMessage(t))
                     if (threadState.items.isEmpty()) {
                         views.hint.text = context.getString(R.string.player_comment_load_failed)
@@ -581,17 +588,20 @@ internal class VideoCommentsPanelController(
                     if (oidProvider()?.takeIf { it > 0L } != oid) return@launch
                     if (threadState.rootRpid != root) return@launch
 
-                    if (!threadState.append(nextPage = nextPage, replies = pageData.replies)) {
-                        threadDpadController?.clearPendingFocusAfterLoadMore()
+                    val fresh = threadState.append(nextPage = nextPage, replies = pageData.replies)
+                    if (fresh.isEmpty()) {
+                        threadDpadController?.restoreFocusAfterLoadFailure()
                         return@launch
                     }
 
-                    (views.thread.adapter as? VideoCommentsAdapter)?.appendItems(pageData.replies)
+                    (views.thread.adapter as? VideoCommentsAdapter)?.appendItems(fresh)
                     views.thread.postIfAlive(isAlive = { isActive() }) {
                         threadDpadController?.consumePendingFocusAfterLoadMore()
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) return@launch
+                    if (token != threadFetchToken || oidProvider() != oid || threadState.rootRpid != root) return@launch
+                    threadDpadController?.restoreFocusAfterLoadFailure()
                     AppToast.show(context, commentLoadErrorMessage(t))
                 } finally {
                     if (token == threadFetchToken) threadFetchJob = null
@@ -601,8 +611,8 @@ internal class VideoCommentsPanelController(
 
     private fun commentLoadErrorMessage(t: Throwable): String {
         val api = t as? BiliApiException
-        return api?.apiMessage?.takeIf { it.isNotBlank() }
-            ?: (t.message ?: context.getString(R.string.player_comment_load_failed))
+        return api?.apiMessage?.takeIf { it.isNotBlank() && it.length <= 90 && !it.contains("://") }
+            ?: context.getString(R.string.player_comment_load_failed)
     }
 
     private companion object {

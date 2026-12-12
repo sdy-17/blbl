@@ -25,7 +25,7 @@
             android:layout_width="@dimen/player_info_recommend_cover_width"
             android:layout_height="@dimen/player_info_recommend_cover_height"
             android:adjustViewBounds="true"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:scaleType="centerCrop" />
 
         <LinearLayout
@@ -66,7 +66,7 @@
                     android:id="@+id/iv_view_icon"
                     android:layout_width="14dp"
                     android:layout_height="14dp"
-                    android:contentDescription="@string/app_name"
+                    android:contentDescription="@string/stat_views"
                     android:src="@drawable/ic_stat_play"
                     app:tint="?android:attr/textColorSecondary" />
 
@@ -83,7 +83,7 @@
                     android:layout_width="14dp"
                     android:layout_height="14dp"
                     android:layout_marginStart="10dp"
-                    android:contentDescription="@string/app_name"
+                    android:contentDescription="@string/stat_danmaku"
                     android:src="@drawable/ic_stat_danmaku"
                     app:tint="?android:attr/textColorSecondary" />
 

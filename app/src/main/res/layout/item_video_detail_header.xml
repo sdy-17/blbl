@@ -20,7 +20,7 @@
             android:id="@+id/iv_cover"
             android:layout_width="0dp"
             android:layout_height="0dp"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:background="?attr/colorSurface"
             android:scaleType="centerCrop"
             app:layout_constraintBottom_toBottomOf="parent"
@@ -33,7 +33,7 @@
             android:id="@+id/iv_cover_poster"
             android:layout_width="0dp"
             android:layout_height="0dp"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:scaleType="centerCrop"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
@@ -44,6 +44,46 @@
             app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay_Blbl_Rounded" />
 
         <TextView
+            android:id="@+id/tv_watch_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_detail_watch_status"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp"
+            android:textColor="@android:color/white"
+            android:textSize="15sp"
+            android:visibility="gone"
+            app:layout_constrainedWidth="true"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintHorizontal_bias="1"
+            app:layout_constraintStart_toStartOf="parent" />
+
+        <ProgressBar
+            android:id="@+id/progress_watch"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="5dp"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
+            android:layout_marginBottom="4dp"
+            android:importantForAccessibility="no"
+            android:max="1000"
+            android:progressDrawable="@drawable/progress_video_card_watch"
+            android:progressTint="?attr/blblAccent"
+            android:visibility="gone"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent" />
+
+        <TextView
             android:id="@+id/tv_access_badge_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -51,8 +91,10 @@
             android:background="@drawable/bg_pgc_access_badge"
             android:gravity="center"
             android:minWidth="20dp"
-            android:paddingHorizontal="@dimen/video_card_duration_padding_h"
-            android:paddingVertical="@dimen/video_card_duration_padding_v"
+            android:paddingStart="@dimen/video_card_duration_padding_h"
+            android:paddingEnd="@dimen/video_card_duration_padding_h"
+            android:paddingTop="@dimen/video_card_duration_padding_v"
+            android:paddingBottom="@dimen/video_card_duration_padding_v"
             android:textColor="@android:color/white"
             android:textSize="@dimen/video_card_duration_text_size"
             android:textStyle="bold"
@@ -70,7 +112,7 @@
         android:ellipsize="end"
         android:maxLines="2"
         android:textColor="?attr/colorOnSurface"
-        android:textSize="30sp"
+        android:textSize="28sp"
         android:textStyle="bold"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/cl_cover_container"
@@ -80,13 +122,12 @@
         android:id="@+id/tv_meta"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
         android:layout_marginTop="8dp"
         android:layout_marginEnd="12dp"
         android:ellipsize="end"
-        android:maxLines="1"
+        android:maxLines="2"
         android:textColor="?android:attr/textColorSecondary"
-        android:textSize="18sp"
+        android:textSize="16sp"
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="@id/tv_title"
@@ -105,6 +146,9 @@
         app:cardElevation="0dp"
         app:strokeColor="?attr/blblFocusStrokeColor"
         app:strokeWidth="2dp"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_bias="0"
         app:layout_constraintStart_toStartOf="@id/tv_title"
         app:layout_constraintTop_toBottomOf="@id/tv_meta">
 
@@ -113,14 +157,16 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="10dp">
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp">
 
             <com.google.android.material.imageview.ShapeableImageView
                 android:id="@+id/iv_up_avatar"
                 android:layout_width="56dp"
                 android:layout_height="56dp"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_up_quick_open_profile"
                 android:scaleType="centerCrop"
                 app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay_Blbl_Circular" />
 
@@ -148,12 +194,14 @@
         android:clickable="false"
         android:focusable="false"
         android:orientation="vertical"
-        android:paddingHorizontal="6dp"
-        android:paddingVertical="4dp"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
         android:stateListAnimator="@animator/blbl_focus_scale"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="@id/tv_title"
-        app:layout_constraintTop_toBottomOf="@id/card_up">
+        app:layout_constraintTop_toBottomOf="@id/btn_play">
 
         <TextView
             android:id="@+id/tv_desc"
@@ -161,15 +209,16 @@
             android:layout_height="wrap_content"
             android:maxLines="4"
             android:textColor="?android:attr/textColorSecondary"
-            android:textSize="20sp" />
+            android:textSize="17sp" />
 
         <TextView
             android:id="@+id/tv_desc_more_indicator"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="..."
-            android:textColor="?android:attr/textColorSecondary"
-            android:textSize="20sp"
+            android:text="@string/video_description_more"
+            android:textColor="?attr/colorOnSurface"
+            android:textSize="15sp"
+            android:textStyle="bold"
             android:visibility="gone" />
     </LinearLayout>
 
@@ -210,8 +259,10 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="10dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
             android:textColor="?android:attr/textColorSecondary"
             android:textSize="18sp" />
     </com.google.android.material.card.MaterialCardView>
@@ -222,15 +273,16 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:focusable="true"
+        android:minHeight="52dp"
         android:stateListAnimator="@animator/blbl_focus_scale"
-        android:text="播放"
+        android:text="@string/my_btn_play"
         android:textSize="22sp"
         android:textAllCaps="false"
         app:cornerRadius="14dp"
         app:strokeColor="?attr/blblFocusStrokeColor"
         app:strokeWidth="2dp"
         app:layout_constraintStart_toStartOf="@id/tv_title"
-        app:layout_constraintTop_toBottomOf="@id/card_tab" />
+        app:layout_constraintTop_toBottomOf="@id/card_up" />
 
     <blbl.cat3399.feature.player.HoldProgressCardView
         android:id="@+id/btn_like"
@@ -238,7 +290,7 @@
         android:layout_height="48dp"
         android:layout_marginStart="12dp"
         android:clickable="true"
-        android:contentDescription="@string/player_btn_comments"
+        android:contentDescription="@string/action_like"
         android:focusable="true"
         android:stateListAnimator="@animator/blbl_focus_scale"
         app:cardBackgroundColor="@android:color/transparent"
@@ -254,7 +306,7 @@
             android:id="@+id/iv_like"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:padding="10dp"
             android:src="@drawable/ic_action_like"
             app:tint="?android:attr/textColorSecondary" />
@@ -264,6 +316,7 @@
         android:id="@+id/btn_coin"
         android:layout_width="48dp"
         android:layout_height="48dp"
+        android:contentDescription="@string/action_coin"
         android:layout_marginStart="12dp"
         android:clickable="true"
         android:focusable="true"
@@ -281,7 +334,7 @@
             android:id="@+id/iv_coin"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:padding="10dp"
             android:src="@drawable/ic_action_coin"
             app:tint="?android:attr/textColorSecondary" />
@@ -291,6 +344,7 @@
         android:id="@+id/btn_fav"
         android:layout_width="48dp"
         android:layout_height="48dp"
+        android:contentDescription="@string/my_tab_fav"
         android:layout_marginStart="12dp"
         android:clickable="true"
         android:focusable="true"
@@ -308,7 +362,7 @@
             android:id="@+id/iv_fav"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@null"
             android:padding="10dp"
             android:src="@drawable/ic_action_fav"
             app:tint="?android:attr/textColorSecondary" />
@@ -318,6 +372,7 @@
         android:id="@+id/btn_comments"
         android:layout_width="48dp"
         android:layout_height="48dp"
+        android:contentDescription="@string/player_btn_comments"
         android:layout_marginStart="12dp"
         android:clickable="true"
         android:focusable="true"
@@ -335,7 +390,7 @@
             android:id="@+id/iv_comments"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:contentDescription="@string/player_btn_comments"
+            android:contentDescription="@null"
             android:padding="10dp"
             android:src="@drawable/ic_comment"
             app:tint="?android:attr/textColorSecondary" />
@@ -372,16 +427,22 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         app:barrierDirection="bottom"
-        app:constraint_referenced_ids="cl_cover_container,btn_play" />
+        app:constraint_referenced_ids="cl_cover_container,btn_play,layout_desc,chip_group_tags,card_tab" />
 
     <TextView
         android:id="@+id/tv_parts_header"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="20dp"
-        android:text="分P"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/video_parts"
         android:textColor="?attr/colorOnSurface"
         android:textSize="22sp"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toStartOf="@id/btn_parts_order"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintHorizontal_chainStyle="packed"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/barrier_top_info_bottom" />
 
@@ -399,6 +460,7 @@
         app:cardElevation="0dp"
         app:strokeColor="?attr/blblFocusStrokeColor"
         app:strokeWidth="2dp"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/tv_parts_header"
         app:layout_constraintTop_toTopOf="@id/tv_parts_header">
 
@@ -407,7 +469,8 @@
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
 
             <ImageView
                 android:id="@+id/iv_parts_order_icon"
@@ -441,7 +504,8 @@
         android:layout_height="wrap_content"
         android:clipChildren="false"
         android:clipToPadding="false"
-        android:paddingVertical="8dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/barrier_parts_header_bottom" />
@@ -451,9 +515,15 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="合集"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/up_tab_collection"
         android:textColor="?attr/colorOnSurface"
         android:textSize="22sp"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toStartOf="@id/btn_season_order"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintHorizontal_chainStyle="packed"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/recycler_parts" />
 
@@ -471,6 +541,7 @@
         app:cardElevation="0dp"
         app:strokeColor="?attr/blblFocusStrokeColor"
         app:strokeWidth="2dp"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/tv_season_header"
         app:layout_constraintTop_toTopOf="@id/tv_season_header">
 
@@ -479,7 +550,8 @@
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
 
             <ImageView
                 android:id="@+id/iv_season_order_icon"
@@ -513,7 +585,8 @@
         android:layout_height="wrap_content"
         android:clipChildren="false"
         android:clipToPadding="false"
-        android:paddingVertical="8dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/barrier_season_header_bottom" />
@@ -523,14 +596,14 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         app:barrierDirection="bottom"
-        app:constraint_referenced_ids="cl_cover_container,btn_play,recycler_parts,recycler_season" />
+        app:constraint_referenced_ids="barrier_top_info_bottom,recycler_parts,recycler_season" />
 
     <TextView
         android:id="@+id/tv_recommend_header"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="推荐视频"
+        android:text="@string/video_recommendations"
         android:textColor="?attr/colorOnSurface"
         android:textSize="22sp"
         app:layout_constraintEnd_toEndOf="parent"

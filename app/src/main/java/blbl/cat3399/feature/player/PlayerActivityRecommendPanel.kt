@@ -18,6 +18,7 @@ import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.FocusTreeUtils
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.feature.video.VideoCardAdapter
+import blbl.cat3399.feature.video.RecommendationFilters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -191,17 +192,16 @@ private fun PlayerActivity.currentBottomPanelPlayingIndex(): Int {
             PlayerVideoListKind.PARTS -> partsListItems
             PlayerVideoListKind.RECOMMEND -> return -1
         }
-    val currentEp = currentEpId?.takeIf { it > 0L }
-    if (currentEp != null) {
-        val index = items.indexOfFirst { it.epId == currentEp }
-        if (index >= 0) return index
-    }
-    return pickPlaylistIndexForCurrentMedia(
-        list = items,
-        bvid = currentBvid,
-        aid = currentAid,
-        cid = currentCid.takeIf { it > 0L },
-    )
+    return playingIndexIn(items)
+}
+
+private fun PlayerActivity.bottomPanelFocusIndex(): Int {
+    if (bottomPanelPlayingIndex >= 0) return bottomPanelPlayingIndex
+    return when (bottomCardPanelKind) {
+        PlayerVideoListKind.PAGE -> pageListIndex
+        PlayerVideoListKind.PARTS -> partsListIndex
+        PlayerVideoListKind.RECOMMEND -> 0
+    }.coerceAtLeast(0)
 }
 
 internal fun PlayerActivity.showListPanelFromButton() {
@@ -365,12 +365,7 @@ internal fun PlayerActivity.refreshBottomCardPanelContent(
     }
 
     if (!preserveScrollPosition) {
-        val focusIndex =
-            when (kind) {
-                PlayerVideoListKind.PAGE -> pageListIndex
-                PlayerVideoListKind.PARTS -> partsListIndex
-                PlayerVideoListKind.RECOMMEND -> 0
-            }.takeIf { it >= 0 } ?: 0
+        val focusIndex = bottomPanelFocusIndex()
         val safeFocusIndex = focusIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
         binding.recyclerRecommend.scrollToPosition(safeFocusIndex)
     }
@@ -462,6 +457,7 @@ private fun PlayerActivity.ensureRecommendCardsLoaded() {
                 val list =
                     withContext(Dispatchers.IO) {
                         BiliApi.archiveRelated(bvid = requestBvid, aid = currentAid)
+                            .filter(RecommendationFilters.read(this@ensureRecommendCardsLoaded)::accepts)
                     }
                 if (token != relatedVideosFetchToken) return@launch
                 if (currentBvid.trim() != requestBvid) return@launch
@@ -551,12 +547,7 @@ private fun PlayerActivity.currentBottomPanelTabView(): View {
 private fun PlayerActivity.focusBottomPanelDefaultItem() {
     val count = binding.recyclerRecommend.adapter?.itemCount ?: 0
     if (count <= 0) return
-    val pos =
-        when (bottomCardPanelKind) {
-            PlayerVideoListKind.PAGE -> pageListIndex
-            PlayerVideoListKind.PARTS -> partsListIndex
-            PlayerVideoListKind.RECOMMEND -> 0
-        }.takeIf { it >= 0 } ?: 0
+    val pos = bottomPanelFocusIndex()
     focusBottomPanelPosition(pos.coerceIn(0, count - 1))
 }
 

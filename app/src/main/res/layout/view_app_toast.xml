@@ -6,7 +6,9 @@
     android:clickable="false"
     android:focusable="false"
     android:importantForAccessibility="no"
-    app:cardBackgroundColor="@android:color/white"
+    app:cardBackgroundColor="?attr/blblDialogSurface"
+    app:strokeWidth="1dp"
+    app:strokeColor="?attr/blblAccentWeak"
     app:cardCornerRadius="14dp"
     app:cardElevation="8dp">
 
@@ -15,15 +17,17 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp">
 
         <ImageView
             android:id="@+id/iv_app_icon"
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:layout_marginEnd="12dp"
-            android:contentDescription="@string/app_name" />
+            android:importantForAccessibility="no" />
 
         <TextView
             android:id="@+id/tv_text"
@@ -32,7 +36,8 @@
             android:ellipsize="end"
             android:lineSpacingExtra="1dp"
             android:maxLines="3"
-            android:textColor="@android:color/black"
+            android:accessibilityLiveRegion="polite"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="14sp" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

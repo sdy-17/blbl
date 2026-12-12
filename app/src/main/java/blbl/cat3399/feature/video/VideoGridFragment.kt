@@ -2,10 +2,13 @@ package blbl.cat3399.feature.video
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.doOnPreDraw
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -23,22 +26,44 @@ import blbl.cat3399.core.ui.GridViewportFillMonitor
 import blbl.cat3399.core.ui.GridSpanPolicy
 import blbl.cat3399.core.ui.TabContentSwitchFocusHost
 import blbl.cat3399.core.ui.TabSwitchFocusTarget
+import blbl.cat3399.core.ui.cloneInUserScale
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.core.ui.postIfAttached
 import blbl.cat3399.core.ui.installGridViewportFillMonitor
 import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.core.ui.requestFocusFirstItemOrSelfAfterRefresh
-import blbl.cat3399.databinding.FragmentVideoGridBinding
+import blbl.cat3399.databinding.FragmentPagedVideoGridBinding
 import blbl.cat3399.feature.following.openUpDetailFromVideoCard
+import blbl.cat3399.feature.home.HomeFragment
 import blbl.cat3399.feature.player.VideoCardPlaylistPage
+import blbl.cat3399.feature.search.VideoSearchPreset
 import blbl.cat3399.ui.RefreshKeyHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+
+internal fun FeedDuration.conflictsWithMinimum(seconds: Int): Boolean = when (this) {
+    FeedDuration.SHORT -> seconds >= 300
+    FeedDuration.MEDIUM -> seconds >= 1200
+    FeedDuration.LONG -> seconds >= 3600
+    FeedDuration.ANY, FeedDuration.FEATURE -> false
+}
+
+/** A local filter or a removal has not exhausted the next three network pages. */
+internal fun localGridAction(count: Int, end: Boolean, duration: FeedDuration, minimum: Int, loading: Boolean): GridAction =
+    when {
+        duration.conflictsWithMinimum(minimum) -> GridAction.CLEAR_DURATION
+        loading || count > 0 || !end -> GridAction.NONE
+        duration != FeedDuration.ANY -> GridAction.CLEAR_DURATION
+        else -> GridAction.REFRESH
+    }
 
 class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     private data class PagingKey(
         val page: Int,
         val recommendFetchRow: Int,
+        val searchTimeSec: Long = System.currentTimeMillis() / 1000,
     )
 
     private data class FetchedPage(
@@ -47,33 +72,71 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         val hasMore: Boolean,
     )
 
-    private var _binding: FragmentVideoGridBinding? = null
+    private var layout: FragmentPagedVideoGridBinding? = null
+    private val _binding get() = layout?.videoGrid
+    private val picks by lazy {
+        (parentFragment as? HomeFragment)?.let {
+            ViewModelProvider(it)[HomePicksViewModel::class.java].forPage(source)
+        } ?: HomePicks()
+    }
+    private var gridOwner: String? = null
+    private var toolbar: FeedToolbar? = null
+    private var pageJob: Job? = null
+    private var action = GridAction.NONE
+    private val manualContinuation get() = action != GridAction.NONE
+    private val useToolbar get() = parentFragment is HomeFragment &&
+        (source == SRC_RECOMMEND || source == SRC_POPULAR)
+    private var committedPage = PagingKey(page = 1, recommendFetchRow = 1)
+    private var committedEnd = false
     private val binding get() = _binding!!
 
     private lateinit var adapter: VideoCardAdapter
-    private var preDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
-    private var firstDrawLogged: Boolean = false
     private var initialLoadTriggered: Boolean = false
 
     private val source: String by lazy { requireArguments().getString(ARG_SOURCE) ?: SRC_POPULAR }
     private val rid: Int by lazy { requireArguments().getInt(ARG_RID, 0) }
     private val searchKeyword: String by lazy { requireArguments().getString(ARG_SEARCH_KEYWORD).orEmpty().trim() }
 
+    private val searchPreset: VideoSearchPreset by lazy {
+        VideoSearchPreset.decode(requireArguments().getString(ARG_SEARCH_PRESET).orEmpty())?.second ?: VideoSearchPreset()
+    }
+    private var recommendationRules = RecommendationRules()
+    private val candidates = ArrayList<VideoCard>()
     private val loadedStableKeys = HashSet<String>()
     private val paging = PagedGridStateMachine(initialKey = PagingKey(page = 1, recommendFetchRow = 1))
 
     private var pendingFocusFirstCardFromTab: Boolean = false
     private var pendingFocusFirstCardFromContentSwitch: Boolean = false
     private var pendingFocusFirstCardFromBackToTab0: Boolean = false
+    private var waitingForCards = false
     private var lastFocusedAdapterPosition: Int? = null
     private var dpadGridController: DpadGridController? = null
     private var viewportFillMonitor: GridViewportFillMonitor? = null
     private var pendingFocusFirstCardAfterRefresh: Boolean = false
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        _binding = FragmentVideoGridBinding.inflate(inflater, container, false)
+        val page = FragmentPagedVideoGridBinding.inflate(inflater.cloneInUserScale(requireContext()), container, false)
+        layout = page
+        page.continueLoading.setOnClickListener { runGridAction() }
+        page.continueLoading.setOnKeyListener { _, code, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (event.repeatCount == 0) focusCard(lastFocusedAdapterPosition ?: (adapter.itemCount - 1))
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> true
+                else -> false
+            }
+        }
+        page.emptyAction.setOnClickListener { runGridAction() }
+        page.emptyAction.setOnKeyListener { _, code, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP) {
+                toolbar?.focus() == true || focusSelectedTabIfAvailable()
+            } else false
+        }
         AppLog.d("VideoGrid", "onCreateView source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
-        return binding.root
+        return page.root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -82,22 +145,33 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
             val actionController =
                 VideoCardActionController(
                     context = requireContext(),
-                    scope = viewLifecycleOwner.lifecycleScope,
+                    scope = lifecycleScope,
                     dismissBehavior = VideoCardDismissBehavior.LocalNotInterested,
                     onOpenDetail = { _, pos -> openDetail(pos) },
                     onOpenUp = { card -> openUpDetailFromVideoCard(card) },
+                    onRecommendationRulesChanged = if (source == SRC_RECOMMEND) ::reloadRecommendationRules else null,
                     onCardRemoved = { stableKey ->
-                        _binding?.recycler?.removeVideoCardAndRestoreFocus(
+                        if (!ownsGrid()) return@VideoCardActionController
+                        candidates.removeAll { it.stableKey() == stableKey }
+                        val removedPick = picks.remove(stableKey)
+                        (_binding?.recycler).removeVideoCardAndRestoreFocus(
                             adapter = adapter,
                             stableKey = stableKey,
-                            isAlive = { _binding != null && isResumed },
+                            isAlive = { isResumed && ownsGrid() && canRestoreGridFocus() },
+                            onEmpty = { focusCard(0) },
                         )
+                        toolbar?.render(updateBadges = removedPick)
+                        if (adapter.itemCount == 0) updateAfterLocalChange()
                     },
                 )
             adapter =
                 VideoCardAdapter(
                     onClick = { card, pos ->
-                        AppLog.i("VideoGrid", "click bvid=${card.bvid} cid=${card.cid}")
+                        if (!isResumed || !ownsGrid()) return@VideoCardAdapter
+                        if (picks.editing && toolbar != null) {
+                            toolbar?.toggle(card)
+                            return@VideoCardAdapter
+                        }
                         requireContext().openVideoFromPlaybackHandle(
                             playbackHandle = playbackHandle(),
                             position = pos,
@@ -111,6 +185,16 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     actionDelegate = actionController,
                 )
         }
+        attachOwner()
+        if (useToolbar) {
+            val page = checkNotNull(layout)
+            adapter.pickNumber = picks::number
+            toolbar = FeedToolbar(page, picks, adapter, source == SRC_RECOMMEND,
+                alive = { layout === page && isResumed && ownsGrid() }, focusTab = ::focusSelectedTabIfAvailable,
+                focusCard = ::focusCard, returnToCards = { focusCard(lastFocusedAdapterPosition ?: 0) },
+                refresh = { handleRefreshKey() }, refilter = ::applyDuration)
+        }
+        renderAction()
         binding.recycler.adapter = adapter
         binding.recycler.setHasFixedSize(true)
         binding.recycler.layoutManager = GridLayoutManager(requireContext(), spanCountForWidth())
@@ -119,7 +203,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         binding.recycler.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    if (dy <= 0) return
+                    if (dy <= 0 || manualContinuation) return
                     val s = paging.snapshot()
                     if (s.isLoading || s.endReached) return
 
@@ -142,7 +226,8 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 callbacks =
                     object : DpadGridController.Callbacks {
                         override fun onTopEdge(): Boolean {
-                            focusSelectedTabIfAvailable()
+                            captureCurrentFocusedAdapterPosition()
+                            if (toolbar?.focus() != true) focusSelectedTabIfAvailable()
                             return true
                         }
 
@@ -154,10 +239,14 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                             switchToNextTabFromContentEdge()
                         }
 
-                        override fun canLoadMore(): Boolean = !paging.snapshot().endReached
+                        override fun canLoadMore(): Boolean = manualContinuation || !paging.snapshot().endReached
 
                         override fun loadMore() {
-                            loadNextPage()
+                            if (manualContinuation) {
+                                captureCurrentFocusedAdapterPosition()
+                                dpadGridController?.clearPendingFocusAfterLoadMore()
+                                layout?.continueLoading?.requestFocus()
+                            } else loadNextPage()
                         }
                     },
                 config =
@@ -172,46 +261,79 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 isEnabled = { _binding != null && isResumed },
                 canLoadMore = {
                     val s = paging.snapshot()
-                    !s.isLoading && !s.endReached
+                    !manualContinuation && !s.isLoading && !s.endReached
                 },
                 loadMore = { loadNextPage() },
             )
 
         binding.swipeRefresh.setOnRefreshListener {
+            captureCurrentFocusedAdapterPosition()
             pendingFocusFirstCardAfterRefresh = true
             dpadGridController?.parkFocusForDataSetReset()
             resetAndLoad()
         }
 
-        if (preDrawListener == null) {
-            preDrawListener =
-                android.view.ViewTreeObserver.OnPreDrawListener {
-                    if (!firstDrawLogged) {
-                        firstDrawLogged = true
-                        AppLog.d(
-                            "VideoGrid",
-                            "first preDraw source=$source rid=$rid t=${SystemClock.uptimeMillis()}",
-                        )
-                    }
-                    true
-                }
-            binding.recycler.viewTreeObserver.addOnPreDrawListener(preDrawListener)
+        binding.recycler.doOnPreDraw {
+            AppLog.d("VideoGrid", "first preDraw source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
         }
     }
 
     override fun onResume() {
         super.onResume()
         AppLog.d("VideoGrid", "onResume source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
-        (binding.recycler.layoutManager as? GridLayoutManager)?.spanCount = spanCountForWidth()
+        val columns = spanCountForWidth()
+        (binding.recycler.layoutManager as? GridLayoutManager)?.spanCount = columns
+        layout?.skeleton?.columns = columns
+        attachOwner()
+        if (source == SRC_RECOMMEND) reloadRecommendationRules()
+        toolbar?.render()
         viewportFillMonitor?.scheduleCheck()
         maybeTriggerInitialLoad()
         maybeConsumePendingFocusFirstCard()
     }
 
+    private fun ownsGrid(owner: String = BiliClient.profileKey()): Boolean =
+        gridOwner == owner && picks.matches(owner)
+
+    private fun attachOwner() {
+        val owner = BiliClient.profileKey()
+        val changed = picks.attach(owner) || (gridOwner != null && gridOwner != owner)
+        gridOwner = owner
+        if (!changed) return
+        committedPage = PagingKey(page = 1, recommendFetchRow = 1)
+        committedEnd = false
+        cancelPageLoad()
+        candidates.clear()
+        loadedStableKeys.clear()
+        adapter.submit(emptyList())
+        recommendationRules = RecommendationRules()
+        action = GridAction.NONE
+        initialLoadTriggered = false
+        lastFocusedAdapterPosition = null
+        clearPendingFocusFlags()
+        renderAction()
+    }
+
+    override fun onPause() {
+        toolbar?.dismissManager()
+        captureCurrentFocusedAdapterPosition()
+        clearPendingFocusFlags()
+        pendingFocusFirstCardAfterRefresh = false
+        dpadGridController?.clearPendingFocusAfterLoadMore()
+        super.onPause()
+    }
+
+    private fun canRestoreGridFocus(): Boolean {
+        val page = layout ?: return false
+        return activity?.currentFocus == null || page.videoGrid.recycler.hasFocus() ||
+            page.emptyAction.hasFocus() || page.continueLoading.hasFocus()
+    }
+
     override fun handleRefreshKey(): Boolean {
         val b = _binding ?: return false
-        if (!isResumed) return false
+        if (!isResumed || !ownsGrid()) return false
         if (b.swipeRefresh.isRefreshing) return true
+        captureCurrentFocusedAdapterPosition()
         pendingFocusFirstCardAfterRefresh = true
         dpadGridController?.parkFocusForDataSetReset()
         b.swipeRefresh.isRefreshing = true
@@ -222,7 +344,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     private fun maybeTriggerInitialLoad() {
         if (initialLoadTriggered) return
         if (!this::adapter.isInitialized) return
-        if (adapter.itemCount != 0) {
+        if (adapter.itemCount != 0 || manualContinuation || paging.snapshot().isLoading) {
             initialLoadTriggered = true
             return
         }
@@ -232,29 +354,167 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         initialLoadTriggered = true
     }
 
+    internal fun finishPicking(): Boolean = toolbar?.finish() == true
+
+    private fun focusCard(position: Int) {
+        val b = _binding ?: return
+        if (!isResumed || !ownsGrid()) return
+        val origin = activity?.currentFocus
+        if (adapter.itemCount == 0) {
+            clearPendingFocusFlags()
+            if (manualContinuation) layout?.emptyAction?.requestFocus() else {
+                pendingFocusFirstCardFromContentSwitch = true
+                waitingForCards = true
+                b.recycler.requestFocus()
+            }
+            return
+        }
+        val pos = position.coerceIn(0, adapter.itemCount - 1)
+        b.recycler.requestFocusAdapterPositionReliable(
+            position = pos, smoothScroll = false,
+            isAlive = { _binding === b && isResumed && (activity?.currentFocus === origin || canRestoreGridFocus()) },
+            onFocused = { lastFocusedAdapterPosition = pos },
+        )
+    }
+
+    private fun runGridAction() {
+        if (!isResumed || !ownsGrid() || paging.snapshot().isLoading) return
+        when (action) {
+            GridAction.RETRY_REFRESH, GridAction.REFRESH -> handleRefreshKey()
+            GridAction.RETRY_PAGE, GridAction.MORE -> loadNextPage()
+            GridAction.CLEAR_DURATION -> {
+                picks.duration = FeedDuration.ANY
+                applyDuration()
+                focusCard(0)
+            }
+            GridAction.NONE -> Unit
+        }
+    }
+
+    private fun renderAction(busy: Boolean = false) {
+        layout?.renderGridAction(action, adapter.itemCount == 0, busy)
+    }
+
+    private fun accepts(card: VideoCard) =
+        picks.duration.includes(card.durationSec) && (source != SRC_RECOMMEND || recommendationRules.accepts(card))
+
+    private fun applyDuration() {
+        val cards = candidates.filter(::accepts)
+        adapter.submitIfChanged(cards)
+        toolbar?.render()
+        binding.recycler.scrollToPosition(0)
+        lastFocusedAdapterPosition = 0
+        updateAfterLocalChange()
+    }
+
+    private fun updateAfterLocalChange() {
+        val count = adapter.itemCount
+        val minimum = if (source == SRC_RECOMMEND) recommendationRules.minimumSeconds else 0
+        dpadGridController?.clearPendingFocusAfterLoadMore()
+        action = localGridAction(count, committedEnd, picks.duration, minimum, paging.snapshot().isLoading)
+        if (picks.duration.conflictsWithMinimum(minimum)) cancelPageLoad()
+        renderAction()
+        if (paging.snapshot().isLoading) {
+            layout?.skeleton?.visibility = if (count == 0) View.VISIBLE else View.GONE
+        }
+        if (count > 0) {
+            viewportFillMonitor?.scheduleCheck()
+        } else if (!manualContinuation && isResumed && !paging.snapshot().isLoading) {
+            loadNextPage()
+        }
+    }
+
+    private fun reloadRecommendationRules(selectedPosition: Int? = null) {
+        val b = _binding ?: return
+        if (!ownsGrid()) return
+        val next = RecommendationFilters.read(requireContext())
+        if (next == recommendationRules) return
+        recommendationRules = next
+        val pruned = picks.retain(next::accepts)
+        if (candidates.isEmpty()) {
+            toolbar?.render(updateBadges = pruned)
+            if (initialLoadTriggered || action == GridAction.CLEAR_DURATION || picks.duration.conflictsWithMinimum(next.minimumSeconds)) {
+                updateAfterLocalChange()
+            }
+            return
+        }
+        val recycler = b.recycler
+        val focused = selectedPosition ?: recycler.findFocus()?.let { recycler.findContainingViewHolder(it) }?.bindingAdapterPosition
+            ?.takeIf { it >= 0 } ?: lastFocusedAdapterPosition ?: 0
+        val previousKey = adapter.snapshot().getOrNull(focused)?.stableKey()
+        val visible = candidates.filter(::accepts)
+        val hadGridFocus = recycler.hasFocus() || (selectedPosition != null && activity?.currentFocus == null)
+        if (hadGridFocus && visible.isEmpty()) dpadGridController?.parkFocusForDataSetReset()
+        val changed = adapter.submitIfChanged(visible)
+        toolbar?.render(updateBadges = pruned)
+        if (!changed && visible.isNotEmpty()) return
+        updateAfterLocalChange()
+        if (visible.isEmpty()) {
+            if (hadGridFocus && canRestoreGridFocus()) focusCard(0)
+            return
+        }
+        val index = visible.indexOfFirst { it.stableKey() == previousKey }.takeIf { it >= 0 }
+            ?: focused.coerceIn(0, visible.lastIndex)
+        lastFocusedAdapterPosition = index
+        recycler.postIfAlive(isAlive = { _binding === b && isResumed }) {
+            if (hadGridFocus && canRestoreGridFocus()) focusCard(index)
+            viewportFillMonitor?.scheduleCheck()
+        }
+    }
+
+    private fun cancelPageLoad() {
+        // Invalidate the request before cancellation. A late finally must never reset its replacement.
+        paging.resetTo(committedPage, committedEnd)
+        pageJob?.cancel()
+        pageJob = null
+        dpadGridController?.clearPendingFocusAfterLoadMore()
+        pendingFocusFirstCardAfterRefresh = false
+        layout?.skeleton?.visibility = View.GONE
+        _binding?.swipeRefresh?.isRefreshing = false
+    }
+
     private fun resetAndLoad() {
         AppLog.d("VideoGrid", "resetAndLoad source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
-        paging.reset()
-        loadedStableKeys.clear()
+        if (!ownsGrid() || (source == SRC_RECOMMEND && picks.duration.conflictsWithMinimum(recommendationRules.minimumSeconds))) {
+            cancelPageLoad()
+            return
+        }
+        dpadGridController?.clearPendingFocusAfterLoadMore()
+        paging.resetTo(PagingKey(page = 1, recommendFetchRow = 1))
+        pageJob?.cancel()
         loadNextPage(isRefresh = true)
     }
 
     private fun loadNextPage(isRefresh: Boolean = false) {
         val startSnap = paging.snapshot()
-        if (startSnap.isLoading || startSnap.endReached) return
+        if (startSnap.isLoading || startSnap.endReached || !ownsGrid()) return
         val startGen = startSnap.generation
+        val previousSize = adapter.itemCount
+        if (manualContinuation) _binding?.swipeRefresh?.isRefreshing = true
         val startKey = startSnap.nextKey
         val startAt = SystemClock.uptimeMillis()
         AppLog.d(
             "VideoGrid",
             "loadNextPage start source=$source rid=$rid page=${startKey.page} refresh=$isRefresh t=$startAt",
         )
-        viewLifecycleOwner.lifecycleScope.launch {
+        val page = layout ?: return
+        if (manualContinuation) renderAction(busy = true)
+        val profile = BiliClient.profileKey()
+        if (previousSize == 0 && !manualContinuation) {
+            page.skeleton.columns = spanCountForWidth()
+            page.skeleton.visibility = View.VISIBLE
+        }
+        pageJob = viewLifecycleOwner.lifecycleScope.launch {
+            var committed = false
             try {
                 val result =
                     paging.loadNextPage(
                         isRefresh = isRefresh,
-                        fetch = ::fetchVisiblePage,
+                        fetch = { key ->
+                            val fetched = fetchVisiblePage(key, isRefresh)
+                            coroutineContext.ensureActive()
+                            fetched.takeIf { layout === page && profile == BiliClient.profileKey() && ownsGrid(profile) }
+                        },
                         reduce = { _, fetched ->
                             PagedGridStateMachine.Update(
                                 items = fetched.items,
@@ -265,19 +525,59 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     )
 
                 val applied = result.appliedOrNull() ?: return@launch
-                applied.items.forEach { loadedStableKeys.add(it.stableKey()) }
+                if (profile != BiliClient.profileKey() || !ownsGrid(profile) || layout !== page) return@launch
+                committedPage = paging.snapshot().nextKey
+                committedEnd = paging.snapshot().endReached
+                committed = true
                 if (applied.isRefresh) {
-                    adapter.submit(applied.items)
-                } else if (applied.items.isNotEmpty()) {
-                    adapter.append(applied.items)
+                    loadedStableKeys.clear()
+                    candidates.clear()
+                }
+                applied.items.forEach { loadedStableKeys.add(it.stableKey()) }
+                val visible = if (source == SRC_RECOMMEND || useToolbar) {
+                    candidates.addAll(applied.items)
+                    applied.items.filter(::accepts)
+                } else applied.items
+                val restoreFromButton = page.emptyAction.hasFocus() || page.continueLoading.hasFocus()
+                val refocusAfterRefresh = pendingFocusFirstCardAfterRefresh && applied.isRefresh
+                if (applied.isRefresh) pendingFocusFirstCardAfterRefresh = false
+                val restoreEmpty = restoreFromButton || binding.recycler.hasFocus() ||
+                    (refocusAfterRefresh && canRestoreGridFocus())
+                val firstNew = if (applied.isRefresh) 0 else adapter.itemCount
+                if (applied.isRefresh) {
+                    adapter.submit(visible)
+                    lastFocusedAdapterPosition = if (visible.isEmpty()) null else 0
+                } else if (visible.isNotEmpty()) {
+                    adapter.append(visible)
+                } else {
+                    dpadGridController?.restoreFocusAfterLoadFailure()
+                }
+                action = GridAction.afterPage(adapter.itemCount, visible.size, committedEnd, picks.duration != FeedDuration.ANY)
+                if (restoreFromButton && !manualContinuation && isResumed) {
+                    // Keep focus in the grid while the button disappears and the new row attaches.
+                    binding.recycler.requestFocus()
+                    dpadGridController?.parkFocusForDataSetReset()
+                }
+                renderAction()
+                toolbar?.render()
+                if (adapter.itemCount == 0) {
+                    dpadGridController?.unparkFocusAfterDataSetReset()
+                    if (isResumed && restoreEmpty && canRestoreGridFocus()) {
+                        page.emptyAction.requestFocus()
+                    }
+                    maybeConsumePendingFocusFirstCard()
+                    return@launch
                 }
                 _binding?.let { b ->
-                    b.recycler.postIfAlive(isAlive = { _binding === b && isResumed }) {
-                        if (pendingFocusFirstCardAfterRefresh && applied.isRefresh) {
-                            pendingFocusFirstCardAfterRefresh = false
+                    b.recycler.postIfAlive(isAlive = { _binding === b && isResumed && paging.snapshot().generation == startGen }) {
+                        if (restoreFromButton && !manualContinuation && adapter.itemCount > 0 && canRestoreGridFocus()) {
+                            dpadGridController?.unparkFocusAfterDataSetReset()
+                            clearPendingFocusFlags()
+                            focusCard(firstNew.coerceAtMost(adapter.itemCount - 1))
+                        } else if (refocusAfterRefresh) {
                             clearPendingFocusFlags()
                             val recycler = b.recycler
-                            val isUiAlive = { _binding === b && isResumed }
+                            val isUiAlive = { _binding === b && isResumed && canRestoreGridFocus() }
                             lastFocusedAdapterPosition = adapter.itemCount.takeIf { it > 0 }?.let { 0 }
                             recycler.requestFocusFirstItemOrSelfAfterRefresh(
                                 itemCount = adapter.itemCount,
@@ -302,10 +602,31 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 )
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("VideoGrid", "load failed source=$source rid=$rid page=${startKey.page}", t)
-                context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
+                if (paging.snapshot().generation != startGen) return@launch
+                if (profile != BiliClient.profileKey() || !ownsGrid(profile) || layout !== page) return@launch
+                action = if (isRefresh) GridAction.RETRY_REFRESH else GridAction.RETRY_PAGE
+                renderAction()
+                dpadGridController?.restoreFocusAfterLoadFailure()
+                if (isRefresh) {
+                    val refocus = binding.recycler.hasFocus() ||
+                        (pendingFocusFirstCardAfterRefresh && activity?.currentFocus == null)
+                    pendingFocusFirstCardAfterRefresh = false
+                    dpadGridController?.unparkFocusAfterDataSetReset()
+                    if (isResumed && refocus) focusCard(lastFocusedAdapterPosition ?: 0)
+                }
+                maybeConsumePendingFocusFirstCard()
+                AppLog.e("VideoGrid", "load failed source=$source rid=$rid page=${startKey.page} error=${t.javaClass.simpleName}")
+                if (isResumed) context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
             } finally {
-                if (isRefresh && paging.snapshot().generation == startGen) _binding?.swipeRefresh?.isRefreshing = false
+                if (layout === page && paging.snapshot().generation == startGen) {
+                    if (!committed) {
+                        paging.resetTo(committedPage, committedEnd)
+                        pendingFocusFirstCardAfterRefresh = false
+                        renderAction()
+                    }
+                    page.skeleton.visibility = View.GONE
+                    page.videoGrid.swipeRefresh.isRefreshing = false
+                }
                 AppLog.d(
                     "VideoGrid",
                     "loadNextPage end source=$source rid=$rid page=${paging.snapshot().nextKey.page} refresh=$isRefresh t=${SystemClock.uptimeMillis()}",
@@ -315,7 +636,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     private fun spanCountForWidth(): Int {
-        val dm = resources.displayMetrics
+        val dm = binding.recycler.resources.displayMetrics
         val widthDp = dm.widthPixels / dm.density
         return GridSpanPolicy.fixedSpanCountForWidthDp(
             widthDp = widthDp,
@@ -324,6 +645,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     override fun requestFocusFirstCardFromTab(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromTab = true
         pendingFocusFirstCardFromContentSwitch = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -332,6 +654,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     override fun requestFocusFirstCardFromContentSwitch(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromContentSwitch = true
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -340,6 +663,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     override fun requestFocusFirstCardFromBackToTab0(): Boolean {
+        waitingForCards = false
         pendingFocusFirstCardFromBackToTab0 = true
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromContentSwitch = false
@@ -353,6 +677,10 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         if (!isResumed) return false
 
         val focused = activity?.currentFocus
+        if (waitingForCards && !canRestoreGridFocus()) {
+            clearPendingFocusFlags()
+            return false
+        }
         if (focused != null && focused != binding.recycler && FocusTreeUtils.isDescendantOf(focused, binding.recycler)) {
             // If we are already focused inside the grid, consider the request satisfied, except for
             // "Back -> tab0 content" which must deterministically land on the first card.
@@ -374,14 +702,21 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         val parentView = parentFragment?.view
         val tabLayout =
             parentView?.findViewById<com.google.android.material.tabs.TabLayout?>(blbl.cat3399.R.id.tab_layout)
-        if (pendingFocusFirstCardFromTab) {
-            if (focused == null || tabLayout == null || !FocusTreeUtils.isDescendantOf(focused, tabLayout)) {
-                pendingFocusFirstCardFromTab = false
+        if (focused != null && !canRestoreGridFocus()) {
+            val origin = if (pendingFocusFirstCardFromTab) tabLayout else parentView
+            if (origin == null || !FocusTreeUtils.isDescendantOf(focused, origin)) {
+                clearPendingFocusFlags()
+                return false
             }
         }
 
         if (!this::adapter.isInitialized) return false
         if (adapter.itemCount <= 0) {
+            if (manualContinuation) {
+                clearPendingFocusFlags()
+                return layout?.emptyAction?.requestFocus() == true
+            }
+            waitingForCards = true
             binding.recycler.requestFocus()
             return true
         }
@@ -389,7 +724,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         val targetPosition = resolvePendingFocusTarget(itemCount = adapter.itemCount)
         val b = _binding ?: return false
         val recycler = b.recycler
-        val isUiAlive = { _binding === b && isResumed }
+        val isUiAlive = { _binding === b && isResumed && (activity?.currentFocus === focused || canRestoreGridFocus()) }
         recycler.requestFocusAdapterPositionReliable(
             position = targetPosition,
             smoothScroll = false,
@@ -410,6 +745,7 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
     }
 
     private fun clearPendingFocusFlags() {
+        waitingForCards = false
         pendingFocusFirstCardFromTab = false
         pendingFocusFirstCardFromContentSwitch = false
         pendingFocusFirstCardFromBackToTab0 = false
@@ -476,34 +812,37 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
 
     override fun onDestroyView() {
         AppLog.d("VideoGrid", "onDestroyView source=$source rid=$rid t=${SystemClock.uptimeMillis()}")
-        preDrawListener?.let { listener ->
-            if (binding.recycler.viewTreeObserver.isAlive) {
-                binding.recycler.viewTreeObserver.removeOnPreDrawListener(listener)
-            }
-        }
-        preDrawListener = null
-        firstDrawLogged = false
+        toolbar?.dismissManager()
         initialLoadTriggered = false
         dpadGridController?.release()
         dpadGridController = null
         viewportFillMonitor?.release()
         viewportFillMonitor = null
-        _binding = null
+        cancelPageLoad()
+        clearPendingFocusFlags()
+        toolbar = null
+        binding.recycler.adapter = null
+        layout = null
         super.onDestroyView()
     }
 
-    private suspend fun fetchVisiblePage(key: PagingKey): FetchedPage {
-        val ps = 24
+    private suspend fun fetchVisiblePage(key: PagingKey, isRefresh: Boolean): FetchedPage {
         var currentKey = key
+        val collected = ArrayList<VideoCard>()
+        val seen = HashSet<String>()
+        val prior = if (isRefresh) emptySet() else loadedStableKeys
+        val generation = paging.snapshot().generation
         while (true) {
-            val rawPage = fetchRawPage(currentKey, ps)
-            val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(rawPage.items, loadedStableKeys)
-            if (visibleItems.isNotEmpty() || !rawPage.hasMore || rawPage.nextKey == currentKey || rawPage.items.isEmpty()) {
-                return FetchedPage(
-                    items = visibleItems,
-                    nextKey = rawPage.nextKey,
-                    hasMore = rawPage.hasMore,
-                )
+            val rawPage = fetchRawPage(currentKey, 24)
+            if (generation != paging.snapshot().generation || !ownsGrid()) return rawPage
+            val fresh = VideoCardVisibilityFilter.filterVisibleFresh(rawPage.items, prior)
+                .filter { seen.add(it.stableKey()) }
+            collected.addAll(fresh)
+            val hasVisible = fresh.any(::accepts)
+            val canAdvance = rawPage.hasMore && rawPage.nextKey != currentKey && rawPage.items.isNotEmpty()
+            // A feed can return the same nonempty set indefinitely. Bound both network and viewport refill.
+            if (hasVisible || !canAdvance || currentKey.page - key.page >= 2) {
+                return FetchedPage(items = collected, nextKey = rawPage.nextKey, hasMore = canAdvance)
             }
             currentKey = rawPage.nextKey
         }
@@ -545,7 +884,12 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                         hasMore = false,
                     )
                 } else {
-                    val res = BiliApi.searchVideo(keyword = keyword, page = key.page, order = "totalrank")
+                    val res = BiliApi.searchVideo(
+                        keyword = keyword,
+                        page = key.page,
+                        order = searchPreset.order.apiValue,
+                        filters = searchPreset.snapshot().copy(untilSec = key.searchTimeSec),
+                    )
                     FetchedPage(
                         items = res.items,
                         nextKey = key.copy(page = key.page + 1),
@@ -569,26 +913,33 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         requireContext().openVideoDetailFromPlaybackHandle(playbackHandle(), position)
     }
 
-    private fun playbackHandle() =
-        buildPagedVideoCardPlaybackHandle(
+    private fun playbackHandle(): VideoCardPlaybackHandle {
+        val duration = picks.duration
+        val rules = if (source == SRC_RECOMMEND) recommendationRules else null
+        val owner = BiliClient.profileKey()
+        return buildPagedVideoCardPlaybackHandle(
             source = "VideoGrid:$source/$rid",
             cardsProvider = adapter::snapshot,
-            nextCursorProvider = { paging.snapshot().nextKey },
-            hasMoreProvider = { !paging.snapshot().endReached },
+            nextCursorProvider = { committedPage },
+            hasMoreProvider = { !committedEnd },
         ) { key ->
+            check(owner == BiliClient.profileKey())
             val page = fetchRawPage(key, ps = 24)
+            check(owner == BiliClient.profileKey())
             VideoCardPlaylistPage(
-                cards = page.items,
+                cards = page.items.filter { duration.includes(it.durationSec) && rules?.accepts(it) != false },
                 nextCursor = page.nextKey,
                 hasMore = page.hasMore,
                 canAdvance = page.hasMore && page.nextKey != key && page.items.isNotEmpty(),
             )
         }
+    }
 
     companion object {
         private const val ARG_SOURCE = "source"
         private const val ARG_RID = "rid"
         private const val ARG_SEARCH_KEYWORD = "search_keyword"
+        private const val ARG_SEARCH_PRESET = "search_preset"
 
         const val SRC_RECOMMEND = "recommend"
         const val SRC_POPULAR = "popular"
@@ -604,10 +955,11 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
             }
         }
 
-        fun newSearch(keyword: String) = VideoGridFragment().apply {
+        fun newSearch(keyword: String, preset: VideoSearchPreset = VideoSearchPreset()) = VideoGridFragment().apply {
             arguments = Bundle().apply {
                 putString(ARG_SOURCE, SRC_SEARCH)
                 putString(ARG_SEARCH_KEYWORD, keyword.trim())
+                putString(ARG_SEARCH_PRESET, preset.encode(keyword))
             }
         }
     }

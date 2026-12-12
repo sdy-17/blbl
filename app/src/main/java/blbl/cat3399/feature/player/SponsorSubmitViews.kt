@@ -367,7 +367,7 @@ class SponsorSubmitThumbnailStripView @JvmOverloads constructor(
 private class SponsorSubmitThumbnailAdapter(
     private val onClick: (position: Int, timeMs: Long) -> Unit,
 ) : RecyclerView.Adapter<SponsorSubmitThumbnailAdapter.Vh>() {
-    private val timesSec = ArrayList<Int>()
+    private var timesSec: List<Int> = emptyList()
     private var selectedIndex: Int = -1
     private var aspectWidth: Int = 16
     private var aspectHeight: Int = 9
@@ -388,11 +388,13 @@ private class SponsorSubmitThumbnailAdapter(
     }
 
     fun submit(times: List<Int>) {
-        if (timesSec == times) return
-        timesSec.clear()
-        timesSec.addAll(times)
+        // Each video owns an immutable index. Scrubbing only moves the selection.
+        if (timesSec === times) return
+        val previous = timesSec.size
+        timesSec = times
         if (selectedIndex !in timesSec.indices) selectedIndex = -1
-        notifyDataSetChanged()
+        if (previous > 0) notifyItemRangeRemoved(0, previous)
+        if (times.isNotEmpty()) notifyItemRangeInserted(0, times.size)
     }
 
     fun setSelectedIndex(index: Int) {
@@ -418,7 +420,8 @@ private class SponsorSubmitThumbnailAdapter(
     fun timeMsAt(position: Int): Long? =
         timesSec.getOrNull(position)?.coerceAtLeast(0)?.toLong()?.times(1000L)
 
-    override fun getItemId(position: Int): Long = timesSec[position].toLong()
+    override fun getItemId(position: Int): Long =
+        (timesSec[position].toLong() shl 32) or position.toLong()
 
     override fun getItemCount(): Int = timesSec.size
 

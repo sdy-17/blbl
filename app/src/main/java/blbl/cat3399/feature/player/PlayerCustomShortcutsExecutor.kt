@@ -9,6 +9,7 @@ import blbl.cat3399.core.prefs.PlayerCustomShortcutAction
 import blbl.cat3399.core.prefs.PlayerCustomShortcutTrigger
 import blbl.cat3399.core.prefs.PlayerCustomShortcutsStore
 import blbl.cat3399.core.prefs.PlayerPlaybackModes
+import blbl.cat3399.core.ui.popup.PopupHost
 import blbl.cat3399.feature.player.engine.ExoPlayerEngine
 import java.util.Locale
 import java.util.WeakHashMap
@@ -29,9 +30,6 @@ private class PlayerCustomShortcutToggleMemory {
 }
 
 private val shortcutToggleMemoryByPlayer = WeakHashMap<PlayerActivity, PlayerCustomShortcutToggleMemory>()
-
-private val shortcutPressControllerByPlayer =
-    WeakHashMap<PlayerActivity, PlayerCustomShortcutPressController<PlayerCustomShortcutAction, KeyEvent>>()
 
 private fun PlayerActivity.shortcutToggleMemory(): PlayerCustomShortcutToggleMemory {
     return shortcutToggleMemoryByPlayer.getOrPut(this) { PlayerCustomShortcutToggleMemory() }
@@ -55,8 +53,8 @@ internal fun PlayerActivity.dispatchPlayerCustomShortcutIfNeeded(
     event: KeyEvent,
 ): PlayerCustomShortcutDispatchResult<KeyEvent> {
     val controller =
-        shortcutPressControllerByPlayer.getOrPut(this) {
-            PlayerCustomShortcutPressController(
+        customShortcutController ?: run {
+            PlayerCustomShortcutPressController<PlayerCustomShortcutAction, KeyEvent>(
                 scope = lifecycleScope,
                 longPressTimeoutMillis = ViewConfiguration.getLongPressTimeout().toLong(),
                 isEligibleKey = { keyCode ->
@@ -65,14 +63,14 @@ internal fun PlayerActivity.dispatchPlayerCustomShortcutIfNeeded(
                         !PlayerCustomShortcutsStore.isForbiddenKeyCode(keyCode)
                 },
                 bindingsForKey = { keyCode ->
-                    val bindings = BiliClient.prefs.playerCustomShortcuts.filter { it.keyCode == keyCode }
+                    val bindings = BiliClient.prefs.shortcutsForKey(keyCode)
                     PlayerCustomShortcutBindings(
                         shortAction =
                             bindings.firstOrNull { it.trigger == PlayerCustomShortcutTrigger.SHORT_PRESS }
-                                ?.action,
+                                ?.action?.takeIf(::supportsVodShortcut),
                         longAction =
                             bindings.firstOrNull { it.trigger == PlayerCustomShortcutTrigger.LONG_PRESS }
-                                ?.action,
+                                ?.action?.takeIf(::supportsVodShortcut),
                     )
                 },
                 canDispatch = ::canDispatchPlayerCustomShortcut,
@@ -84,7 +82,7 @@ internal fun PlayerActivity.dispatchPlayerCustomShortcutIfNeeded(
                         action = action,
                     )
                 },
-            )
+            ).also { customShortcutController = it }
         }
     return when (event.action) {
         KeyEvent.ACTION_DOWN -> controller.onKeyDown(event.keyCode, event.repeatCount, event)
@@ -93,11 +91,21 @@ internal fun PlayerActivity.dispatchPlayerCustomShortcutIfNeeded(
     }
 }
 
+internal fun PlayerActivity.consumeHandledShortcut(event: KeyEvent): Boolean =
+    customShortcutController?.consumeHandledKey(
+        event.keyCode,
+        isUp = event.action == KeyEvent.ACTION_UP,
+        isRepeat = event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0,
+        canceled = event.isCanceled,
+    ) == true
+
 internal fun PlayerActivity.cancelPlayerCustomShortcutPending() {
-    shortcutPressControllerByPlayer.remove(this)?.clear()
+    customShortcutController?.clear()
+    customShortcutController = null
 }
 
 private fun PlayerActivity.canDispatchPlayerCustomShortcut(): Boolean {
+    if (!hasWindowFocus() || PopupHost.peek(this)?.hasModalView() == true || touchController?.isGestureActive() == true) return false
     if (
         !PlayerCustomShortcutInputPolicy.canDispatchInVod(
             hasInteractiveOsd = osdMode != PlayerActivity.OsdMode.Hidden,
@@ -113,9 +121,18 @@ private fun PlayerActivity.canDispatchPlayerCustomShortcut(): Boolean {
 private fun shortcutMemoryKey(keyCode: Int, trigger: PlayerCustomShortcutTrigger): Int =
     if (trigger == PlayerCustomShortcutTrigger.SHORT_PRESS) keyCode else keyCode xor Int.MIN_VALUE
 
-private fun PlayerActivity.applyPlayerCustomShortcut(keyCode: Int, action: PlayerCustomShortcutAction) {
+internal fun defaultVodRemoteAction(keyCode: Int): PlayerCustomShortcutAction? = when (keyCode) {
+    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> PlayerCustomShortcutAction.PlayNext
+    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> PlayerCustomShortcutAction.PlayPrevious
+    KeyEvent.KEYCODE_CAPTIONS -> PlayerCustomShortcutAction.ToggleSubtitles
+    else -> null
+}
+
+internal fun PlayerActivity.applyPlayerCustomShortcut(keyCode: Int, action: PlayerCustomShortcutAction) {
     val memory = shortcutToggleMemory()
     when (action) {
+        is PlayerCustomShortcutAction.Tool -> runPlaybackTool(action.tool)
+        is PlayerCustomShortcutAction.SeekBy -> seekFromShortcut(action.seconds)
         is PlayerCustomShortcutAction.OpenVideoList -> {
             if (!showListPanelFromShortcut(target = action.target)) {
                 showSeekHint("视频列表：暂无", hold = false)

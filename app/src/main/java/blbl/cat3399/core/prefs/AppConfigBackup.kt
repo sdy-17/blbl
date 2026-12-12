@@ -96,7 +96,7 @@ object AppConfigBackup {
             error("不支持的配置文件版本")
         }
         if (root.optString(KEY_KIND, "").trim() != KIND) {
-            error("不是 blbl 配置文件")
+            error("请选择 BiliDeck 或兼容的旧版配置文件")
         }
 
         val config = root.optJSONObject(KEY_CONFIG) ?: error("配置文件缺少 config 字段")
@@ -133,6 +133,7 @@ object AppConfigBackup {
                 accounts.replaceWithCurrentSessionIfPresent(appPrefs = prefs, cookies = cookies)
             }
         }
+        prefs.migrateLegacySearchTabs(singleProfile = accounts.accounts().size <= 1)
     }
 
     private fun buildFileName(
@@ -146,7 +147,7 @@ object AppConfigBackup {
                 ExportMode.CONFIG_ONLY -> "config"
                 ExportMode.CONFIG_WITH_CREDENTIALS -> "config_with_credentials"
             }
-        return "blbl_${suffix}_$ts.json"
+        return "bilideck_${suffix}_$ts.json"
     }
 
     private fun buildJson(

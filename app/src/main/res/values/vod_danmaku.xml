@@ -1,0 +1,30 @@
+<resources>
+    <string name="vod_dm_list">弹幕列表</string>
+    <string name="vod_dm_list_hint">搜索已加载的弹幕并跳转</string>
+    <string name="vod_dm_find_hint">查找已加载弹幕</string>
+    <string name="vod_dm_only_liked">仅高赞</string>
+    <string name="vod_dm_loading">正在整理已加载的弹幕…</string>
+    <string name="vod_dm_refresh">刷新</string>
+    <string name="vod_dm_empty">暂时没有可显示的弹幕，稍后可刷新列表</string>
+    <string name="vod_dm_off">还没有加载弹幕，请先开启弹幕</string>
+    <string name="vod_dm_no_like_match">没有匹配的高赞弹幕，可取消「仅高赞」</string>
+    <string name="vod_dm_keywords">本地屏蔽词</string>
+    <string name="vod_dm_keyword_count">当前账号 · %1$d 个</string>
+    <string name="vod_dm_keyword_edit">编辑屏蔽词</string>
+    <string name="vod_dm_keyword_add">添加屏蔽词</string>
+    <string name="vod_dm_keyword_hint">多个词用逗号分隔，忽略大小写</string>
+    <string name="vod_dm_keyword_invalid">最多 %1$d 个词，每个词最多 %2$d 个字符</string>
+    <string name="vod_dm_keyword_remove">移除</string>
+    <string name="vod_dm_keyword_clear">清空屏蔽词</string>
+    <string name="vod_dm_keyword_confirm">确认清空当前账号在本机的全部弹幕屏蔽词？</string>
+    <string name="vod_dm_limit">同屏条数上限</string>
+    <string name="vod_dm_limit_value">%1$d 条</string>
+    <string name="vod_dm_unlimited">不限</string>
+    <string name="vod_dm_subtitle">避让字幕</string>
+    <string name="vod_dm_subtitle_off">关闭</string>
+    <string name="vod_dm_subtitle_auto">跟随播放器字幕</string>
+    <string name="vod_dm_subtitle_always">始终预留底部至少四分之一</string>
+    <string name="vod_dm_save">记住条数和字幕避让</string>
+    <string name="vod_dm_save_hint">设为播放默认值</string>
+    <string name="vod_dm_saved">已保存同屏条数和字幕避让设置</string>
+</resources>

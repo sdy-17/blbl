@@ -18,6 +18,7 @@ import blbl.cat3399.core.ui.UiScale
 import blbl.cat3399.core.ui.uiScaler
 import blbl.cat3399.core.ui.userScaledContext
 import blbl.cat3399.databinding.ActivityPlayerBinding
+import blbl.cat3399.databinding.IncludeVideoCommentsPanelContentBinding
 import blbl.cat3399.feature.video.VideoCardAdapter
 import blbl.cat3399.feature.video.comment.VideoCommentsAdapter
 import kotlin.math.abs
@@ -102,6 +103,10 @@ internal object PlayerUiMode {
         val commentsPanelCornerRadiusPx: Float,
         val commentsPanelElevationPx: Float,
         val commentsContainerPadding: Insets,
+    )
+
+    private class CommentsMetrics(
+        val views: IncludeVideoCommentsPanelContentBinding,
         val commentsContentMargins: Margins,
         val commentSortLabel: TextViewMetrics,
         val commentSortHot: TextViewMetrics,
@@ -113,6 +118,7 @@ internal object PlayerUiMode {
 
     private class SidePanelsSizingState(
         val base: SidePanelsBaseMetrics,
+        var comments: CommentsMetrics? = null,
         var lastAppliedScale: Float? = null,
     )
 
@@ -648,16 +654,15 @@ internal object PlayerUiMode {
         (binding.recyclerRecommend.adapter as? VideoCardAdapter)?.invalidateSizing()
     }
 
+    private fun sidePanelState(binding: ActivityPlayerBinding): SidePanelsSizingState =
+        (binding.settingsPanel.getTag(R.id.tag_player_side_panels_base_metrics) as? SidePanelsSizingState)
+            ?: SidePanelsSizingState(base = captureSidePanelsBaseMetrics(binding)).also {
+                binding.settingsPanel.setTag(R.id.tag_player_side_panels_base_metrics, it)
+            }
+
     private fun applySidePanelsSizing(binding: ActivityPlayerBinding, scale: Float) {
         val s = scale.takeIf { it.isFinite() && it > 0f } ?: 1.0f
-        val commentViews = binding.videoCommentsPanelContent()
-
-        val state =
-            (binding.settingsPanel.getTag(R.id.tag_player_side_panels_base_metrics) as? SidePanelsSizingState)
-                ?: SidePanelsSizingState(base = captureSidePanelsBaseMetrics(binding)).also {
-                    binding.settingsPanel.setTag(R.id.tag_player_side_panels_base_metrics, it)
-                }
-
+        val state = sidePanelState(binding)
         val last = state.lastAppliedScale
         if (last != null && abs(last - s) < 0.001f) return
         state.lastAppliedScale = s
@@ -736,48 +741,51 @@ internal object PlayerUiMode {
             baseCornerRadiusPx = base.commentsPanelCornerRadiusPx,
             baseElevationPx = base.commentsPanelElevationPx,
         )
-        (commentViews.rowCommentSort.parent as? View)?.let { applyPadding(it, base.commentsContainerPadding) }
-        applyMargins(commentViews.commentsContent, base.commentsContentMargins)
-        applyTextView(commentViews.tvCommentSortLabel, base.commentSortLabel)
-        applyTextView(commentViews.chipCommentSortHot, base.commentSortHot)
-        applyTextView(commentViews.chipCommentSortNew, base.commentSortNew)
-        applyPadding(commentViews.recyclerComments, base.commentsRecyclerPadding)
-        applyPadding(commentViews.recyclerCommentThread, base.commentsThreadRecyclerPadding)
-        applyTextView(commentViews.tvCommentsHint, base.commentsHint)
-
+        applyPadding(binding.commentsHost, base.commentsContainerPadding)
         (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.invalidateSizing()
+
+        val comments = state.comments ?: return
+        val commentViews = comments.views
+        applyMargins(commentViews.commentsContent, comments.commentsContentMargins)
+        applyTextView(commentViews.tvCommentSortLabel, comments.commentSortLabel)
+        applyTextView(commentViews.chipCommentSortHot, comments.commentSortHot)
+        applyTextView(commentViews.chipCommentSortNew, comments.commentSortNew)
+        applyPadding(commentViews.recyclerComments, comments.commentsRecyclerPadding)
+        applyPadding(commentViews.recyclerCommentThread, comments.commentsThreadRecyclerPadding)
+        applyTextView(commentViews.tvCommentsHint, comments.commentsHint)
+
         (commentViews.recyclerComments.adapter as? VideoCommentsAdapter)?.invalidateSizing()
         (commentViews.recyclerCommentThread.adapter as? VideoCommentsAdapter)?.invalidateSizing()
     }
 
+    private fun captureMargins(view: View): Margins {
+        val lp = view.layoutParams as? MarginLayoutParams
+        return Margins(
+            start = lp?.marginStart ?: 0,
+            top = lp?.topMargin ?: 0,
+            end = lp?.marginEnd ?: 0,
+            bottom = lp?.bottomMargin ?: 0,
+        )
+    }
+
+    private fun capturePadding(view: View): Insets {
+        return Insets(
+            left = view.paddingLeft,
+            top = view.paddingTop,
+            right = view.paddingRight,
+            bottom = view.paddingBottom,
+        )
+    }
+
+    private fun captureTextViewMetrics(view: android.widget.TextView): TextViewMetrics {
+        return TextViewMetrics(
+            margins = captureMargins(view),
+            padding = capturePadding(view),
+            textSizePx = view.textSize,
+        )
+    }
+
     private fun captureBottomListPanelBaseMetrics(binding: ActivityPlayerBinding): ListPanelBaseMetrics {
-        fun captureMargins(view: View): Margins {
-            val lp = view.layoutParams as? MarginLayoutParams
-            return Margins(
-                start = lp?.marginStart ?: 0,
-                top = lp?.topMargin ?: 0,
-                end = lp?.marginEnd ?: 0,
-                bottom = lp?.bottomMargin ?: 0,
-            )
-        }
-
-        fun capturePadding(view: View): Insets {
-            return Insets(
-                left = view.paddingLeft,
-                top = view.paddingTop,
-                right = view.paddingRight,
-                bottom = view.paddingBottom,
-            )
-        }
-
-        fun captureTextViewMetrics(view: android.widget.TextView): TextViewMetrics {
-            return TextViewMetrics(
-                margins = captureMargins(view),
-                padding = capturePadding(view),
-                textSizePx = view.textSize,
-            )
-        }
-
         return ListPanelBaseMetrics(
             panelMargins = captureMargins(binding.recommendPanel),
             tabRowMargins = captureMargins(binding.listPanelTabRow),
@@ -814,36 +822,7 @@ internal object PlayerUiMode {
     }
 
     private fun captureSidePanelsBaseMetrics(binding: ActivityPlayerBinding): SidePanelsBaseMetrics {
-        fun captureMargins(view: View): Margins {
-            val lp = view.layoutParams as? MarginLayoutParams
-            return Margins(
-                start = lp?.marginStart ?: 0,
-                top = lp?.topMargin ?: 0,
-                end = lp?.marginEnd ?: 0,
-                bottom = lp?.bottomMargin ?: 0,
-            )
-        }
-
-        fun capturePadding(view: View): Insets {
-            return Insets(
-                left = view.paddingLeft,
-                top = view.paddingTop,
-                right = view.paddingRight,
-                bottom = view.paddingBottom,
-            )
-        }
-
-        fun captureTextViewMetrics(view: android.widget.TextView): TextViewMetrics {
-            return TextViewMetrics(
-                margins = captureMargins(view),
-                padding = capturePadding(view),
-                textSizePx = view.textSize,
-            )
-        }
-
         val settingsContainer = (binding.recyclerSettings.parent as? View) ?: binding.recyclerSettings
-        val commentViews = binding.videoCommentsPanelContent()
-        val commentsContainer = (commentViews.rowCommentSort.parent as? View) ?: commentViews.rowCommentSort
 
         return SidePanelsBaseMetrics(
             settingsPanelWidthPx = binding.settingsPanel.layoutParams?.width ?: 0,
@@ -856,7 +835,20 @@ internal object PlayerUiMode {
             commentsPanelMargins = captureMargins(binding.commentsPanel),
             commentsPanelCornerRadiusPx = binding.commentsPanel.radius,
             commentsPanelElevationPx = binding.commentsPanel.cardElevation,
-            commentsContainerPadding = capturePadding(commentsContainer),
+            commentsContainerPadding = capturePadding(binding.commentsHost),
+        )
+    }
+
+    fun onCommentsInflated(
+        activity: Activity,
+        binding: ActivityPlayerBinding,
+        commentViews: IncludeVideoCommentsPanelContentBinding,
+    ) {
+        val uiScale = UiScale.factor(activity)
+        val scale = binding.root.context.uiScaler(uiScale).scale
+        val state = sidePanelState(binding)
+        state.comments = CommentsMetrics(
+            views = commentViews,
             commentsContentMargins = captureMargins(commentViews.commentsContent),
             commentSortLabel = captureTextViewMetrics(commentViews.tvCommentSortLabel),
             commentSortHot = captureTextViewMetrics(commentViews.chipCommentSortHot),
@@ -865,6 +857,8 @@ internal object PlayerUiMode {
             commentsThreadRecyclerPadding = capturePadding(commentViews.recyclerCommentThread),
             commentsHint = captureTextViewMetrics(commentViews.tvCommentsHint),
         )
+        state.lastAppliedScale = null
+        applySidePanelsSizing(binding, scale)
     }
 
     private fun setSize(view: View, widthPx: Int, heightPx: Int) {

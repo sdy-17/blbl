@@ -137,7 +137,7 @@ object LogExporter {
 
     private fun buildExportFileName(nowMs: Long): String {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
-        return "blbl_logs_$timestamp.zip"
+        return "bilideck_logs_$timestamp.zip"
     }
 
     private fun resolveExportFileName(

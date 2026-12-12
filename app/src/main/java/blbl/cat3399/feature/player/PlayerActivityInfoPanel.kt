@@ -1,6 +1,7 @@
 package blbl.cat3399.feature.player
 
 import android.view.View
+import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import blbl.cat3399.R
@@ -94,24 +95,24 @@ internal fun PlayerActivity.refreshPlayerInfoPanelContent() {
     val title =
         currentMainTitle?.trim().orEmpty().ifBlank {
             binding.tvTitle.text?.toString()?.trim().orEmpty()
-        }.ifBlank { "-" }
+        }.ifBlank { getString(R.string.stat_placeholder) }
     binding.tvPlayerInfoTitle.text = title
 
     val stats =
         buildList {
-            currentPlayerViewCount?.let { add("${Format.count(it)}播放") }
-            currentPlayerDanmakuCount?.let { add("${Format.count(it)}弹幕") }
+            currentPlayerViewCount?.let { add(getString(R.string.player_info_views, Format.count(it))) }
+            currentPlayerDanmakuCount?.let { add(getString(R.string.player_info_danmaku, Format.count(it))) }
             currentPlayerPubDateSec?.let { pubDate ->
                 val text = Format.pubDateText(pubDate).ifBlank { Format.timeText(pubDate) }
                 if (text.isNotBlank()) add(text)
             }
         }
-    binding.tvPlayerInfoStats.text = stats.joinToString(separator = "  ")
+    binding.tvPlayerInfoStats.text = stats.joinToString(separator = " · ")
     binding.tvPlayerInfoStats.visibility = if (stats.isEmpty()) View.GONE else View.VISIBLE
 
     binding.tvPlayerInfoDesc.text = currentPlayerDesc ?: getString(R.string.player_info_desc_empty)
     binding.tabPlayerInfoComments.text =
-        currentPlayerCommentCount?.let { "评论 ${Format.count(it)}" } ?: getString(R.string.player_btn_comments)
+        currentPlayerCommentCount?.let { getString(R.string.player_info_comments, Format.count(it)) } ?: getString(R.string.player_btn_comments)
 
     val shelfPayload = buildPlayerInfoShelfPayload()
     playerInfoShelfUsesRecommendFallback = shelfPayload.usesRecommendFallback
@@ -129,10 +130,16 @@ internal fun PlayerActivity.refreshPlayerInfoPanelContent() {
 }
 
 internal fun PlayerActivity.updatePlayerInfoActionUi() {
-    fun applyAction(iconView: android.widget.ImageView, textView: android.widget.TextView, active: Boolean, count: Long?, fallback: String) {
+    fun applyAction(
+        iconView: android.widget.ImageView,
+        textView: android.widget.TextView,
+        active: Boolean,
+        count: Long?,
+        @StringRes fallback: Int,
+    ) {
         val tint = if (active) R.color.blbl_blue else R.color.player_button_tint
         iconView.imageTintList = ContextCompat.getColorStateList(this, tint)
-        textView.text = count?.let { Format.count(it) } ?: fallback
+        textView.text = count?.let { Format.count(it) } ?: getString(fallback)
         textView.setTextColor(
             ContextCompat.getColor(
                 this,
@@ -141,9 +148,9 @@ internal fun PlayerActivity.updatePlayerInfoActionUi() {
         )
     }
 
-    applyAction(binding.ivPlayerInfoLike, binding.tvPlayerInfoLike, active = actionLiked, count = currentPlayerLikeCount, fallback = "点赞")
-    applyAction(binding.ivPlayerInfoCoin, binding.tvPlayerInfoCoin, active = actionCoinCount > 0, count = currentPlayerCoinCount, fallback = "投币")
-    applyAction(binding.ivPlayerInfoFav, binding.tvPlayerInfoFav, active = actionFavored, count = currentPlayerFavCount, fallback = "收藏")
+    applyAction(binding.ivPlayerInfoLike, binding.tvPlayerInfoLike, active = actionLiked, count = currentPlayerLikeCount, fallback = R.string.action_like)
+    applyAction(binding.ivPlayerInfoCoin, binding.tvPlayerInfoCoin, active = actionCoinCount > 0, count = currentPlayerCoinCount, fallback = R.string.action_coin)
+    applyAction(binding.ivPlayerInfoFav, binding.tvPlayerInfoFav, active = actionFavored, count = currentPlayerFavCount, fallback = R.string.my_tab_fav)
 }
 
 internal fun PlayerActivity.updatePlayerInfoUpUi() {
@@ -151,8 +158,10 @@ internal fun PlayerActivity.updatePlayerInfoUpUi() {
     binding.btnPlayerInfoUpProfile.visibility = if (hasUp) View.VISIBLE else View.GONE
     if (!hasUp) return
 
-    binding.tvPlayerInfoUpName.text = currentUpName?.trim().orEmpty().ifBlank { "UP主" }
-    binding.tvPlayerInfoUpMeta.text = "UP主"
+    val upName = currentUpName?.trim().orEmpty()
+    binding.tvPlayerInfoUpName.text = upName.ifBlank { getString(R.string.player_info_author) }
+    binding.tvPlayerInfoUpMeta.setText(R.string.player_info_author)
+    binding.tvPlayerInfoUpMeta.visibility = if (upName.isBlank()) View.GONE else View.VISIBLE
     ImageLoader.loadInto(binding.ivPlayerInfoAvatar, ImageUrl.avatar(currentUpAvatar))
 
     val selfMid = BiliClient.cookies.getCookieValue("DedeUserID")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
@@ -200,15 +209,14 @@ private fun PlayerActivity.buildPlayerInfoShelfPayload(): PlayerInfoShelfPayload
     val recommendCards = relatedCardsForInfoPanel()
     if (recommendCards.isNotEmpty()) {
         return PlayerInfoShelfPayload(
-            title = "相关推荐",
+            title = getString(R.string.player_info_related),
             cards = recommendCards.take(6),
             hint = "",
             usesRecommendFallback = true,
         )
     }
-    if (currentBvid.isNotBlank()) ensureRecommendCardsLoadedForAutoNext()
     return PlayerInfoShelfPayload(
-        title = "相关推荐",
+        title = getString(R.string.player_info_related),
         cards = emptyList(),
         hint = if (relatedVideosFetchJob?.isActive == true) getString(R.string.player_loading) else getString(R.string.player_list_empty),
         usesRecommendFallback = true,
@@ -218,7 +226,9 @@ private fun PlayerActivity.buildPlayerInfoShelfPayload(): PlayerInfoShelfPayload
 private fun PlayerActivity.buildPlayerInfoRecommendPayload(): PlayerInfoRecommendPayload {
     val allRecommendCards = relatedCardsForInfoPanel()
     if (allRecommendCards.isEmpty()) {
-        if (currentBvid.isNotBlank()) ensureRecommendCardsLoadedForAutoNext()
+        if (BiliClient.prefs.playerStyle == AppPrefs.PLAYER_STYLE_HD && currentVideoDetail != null && currentBvid.isNotBlank()) {
+            ensureRecommendCardsLoadedForAutoNext()
+        }
         return PlayerInfoRecommendPayload(
             cards = emptyList(),
             hint = if (relatedVideosFetchJob?.isActive == true) getString(R.string.player_loading) else getString(R.string.player_info_recommend_empty),
@@ -245,7 +255,7 @@ private fun PlayerActivity.resolvePlayerInfoPartsCards(): List<VideoCard> {
             cid = item.cid,
             aid = item.aid,
             epId = item.epId,
-            title = item.title?.trim().takeUnless { it.isNullOrBlank() } ?: "视频 ${index + 1}",
+            title = item.title?.trim().takeUnless { it.isNullOrBlank() } ?: getString(R.string.player_info_part, index + 1),
             coverUrl = "",
             durationSec = 0,
             ownerName = "",

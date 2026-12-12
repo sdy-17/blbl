@@ -1,6 +1,8 @@
 package blbl.cat3399.feature.my
 
+import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -10,6 +12,11 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
 import blbl.cat3399.core.api.BiliApi
+import blbl.cat3399.core.api.BiliApiException
+import blbl.cat3399.core.api.FavoriteOrder
+import blbl.cat3399.core.api.FavoriteQuery
+import blbl.cat3399.core.ui.popup.AppPopup
+import kotlinx.coroutines.Job
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.R
 import blbl.cat3399.core.net.BiliClient
@@ -21,15 +28,16 @@ import blbl.cat3399.core.ui.UiScale
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.core.ui.installGridViewportFillMonitor
 import blbl.cat3399.core.ui.requestFocusFirstItemOrSelfAfterRefresh
+import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.core.ui.setTextSizePxIfChanged
 import blbl.cat3399.core.ui.uiScaler
 import blbl.cat3399.databinding.FragmentMyFavFolderDetailBinding
 import blbl.cat3399.feature.following.openUpDetailFromVideoCard
+import blbl.cat3399.feature.login.QrLoginActivity
 import blbl.cat3399.feature.player.VideoCardPlaylistPage
 import blbl.cat3399.feature.video.VideoCardActionController
 import blbl.cat3399.feature.video.VideoCardAdapter
 import blbl.cat3399.feature.video.VideoCardDismissBehavior
-import blbl.cat3399.feature.video.VideoCardVisibilityFilter
 import blbl.cat3399.feature.video.buildPagedVideoCardPlaybackHandle
 import blbl.cat3399.feature.video.defaultVideoCardPlaylistItem
 import blbl.cat3399.feature.video.openVideoDetailFromPlaybackHandle
@@ -50,10 +58,18 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
     private val mediaId: Long by lazy { requireArguments().getLong(ARG_MEDIA_ID) }
     private val title: String by lazy { requireArguments().getString(ARG_TITLE).orEmpty() }
 
-    private val loadedStableKeys = HashSet<String>()
+    private val folderProfile: String by lazy { requireArguments().getString(ARG_PROFILE) ?: BiliClient.profileKey() }
+
+    private var pages = FavoritePages()
     private var isLoadingMore: Boolean = false
-    private var endReached: Boolean = false
-    private var page: Int = 1
+    private val endReached get() = pages.endReached
+    private var retryRefresh = false
+    private var denied = false
+    private var loginRequired = false
+    private var query = FavoriteQuery()
+    private var pageJob: Job? = null
+    private var retryPage = false
+    private var awaitingMore = false
     private var requestToken: Int = 0
     private var pendingFocusFirstItem: Boolean = false
     private var dpadGridController: DpadGridController? = null
@@ -66,28 +82,96 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.btnBack.setOnClickListener { parentFragmentManager.popBackStackImmediate() }
-        binding.tvTitle.text = title.ifBlank { getString(R.string.my_fav_default_title) }
+        if (!sameProfile()) {
+            binding.root.visibility = View.INVISIBLE
+            return
+        }
         applyHeaderSizing(uiScale = UiScale.factor(requireContext()))
+        renderQuery()
+        listOf(binding.search, binding.sort, binding.btnBack).forEach { control ->
+            control.setOnKeyListener { _, code, event ->
+                if (event.action != KeyEvent.ACTION_DOWN || code != KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener false
+                if (binding.empty.visibility == View.VISIBLE) return@setOnKeyListener binding.empty.requestFocus()
+                if (adapter.itemCount == 0) return@setOnKeyListener true
+                pendingFocusFirstItem = true
+                maybeFocusFirstItem()
+                true
+            }
+        }
+        binding.empty.setOnKeyListener { _, code, event ->
+            code == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
+                (if (denied) binding.btnBack else binding.search).requestFocus()
+        }
+        binding.search.setOnClickListener {
+            librarySearch(requireContext(), getString(R.string.library_search_favorites), query.keyword,
+                getString(R.string.library_query_hint)) { text -> changeQuery(query.copy(keyword = text)) }
+        }
+        binding.sort.setOnClickListener {
+            AppPopup.singleChoice(requireContext(), getString(R.string.library_choose_order),
+                FavoriteOrder.entries.map { it.label }, query.order.ordinal) { index, _ ->
+                changeQuery(query.copy(order = FavoriteOrder.entries[index]))
+            }
+        }
+        binding.loadMore.setOnClickListener {
+            if (retryRefresh) {
+                handleRefreshKey()
+            } else if (!isLoadingMore && !endReached) {
+                binding.swipeRefresh.isRefreshing = true
+                loadNextPage()
+            }
+        }
+        binding.loadMore.setOnKeyListener { _, code, event ->
+            code == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
+                dpadGridController?.returnFromBottomEdge() == true
+        }
+        renderPagingAction()
+        binding.empty.setOnClickListener {
+            when {
+                isLoadingMore -> return@setOnClickListener
+                loginRequired -> startActivity(Intent(requireContext(), QrLoginActivity::class.java))
+                denied || retryRefresh -> handleRefreshKey()
+                retryPage || awaitingMore -> {
+                    pendingFocusFirstItem = true
+                    binding.swipeRefresh.isRefreshing = true
+                    loadNextPage()
+                }
+                query.keyword.isNotEmpty() -> changeQuery(query.copy(keyword = ""))
+                else -> handleRefreshKey()
+            }
+        }
 
         if (!::adapter.isInitialized) {
             val actionController =
                 VideoCardActionController(
                     context = requireContext(),
-                    scope = viewLifecycleOwner.lifecycleScope,
+                    scope = lifecycleScope,
                     dismissBehavior = VideoCardDismissBehavior.DeleteFavFolderItem(mediaId = mediaId),
                     onOpenDetail = { _, pos -> openDetail(pos) },
                     onOpenUp = { card -> openUpDetailFromVideoCard(card) },
                     onCardRemoved = { stableKey ->
-                        _binding?.recycler?.removeVideoCardAndRestoreFocus(
+                        if (!sameProfile() || !pages.remove(stableKey)) return@VideoCardActionController
+                        if (isLoadingMore) {
+                            requestToken++
+                            pageJob?.cancel()
+                            isLoadingMore = false
+                            _binding?.swipeRefresh?.isRefreshing = false
+                            dpadGridController?.restoreFocusAfterLoadFailure()
+                        }
+                        (_binding?.recycler).removeVideoCardAndRestoreFocus(
                             adapter = adapter,
                             stableKey = stableKey,
                             isAlive = { _binding != null && isResumed },
+                            onEmpty = { if (endReached) _binding?.empty?.requestFocus() },
                         )
+                        if (adapter.itemCount == 0 && isResumed && _binding != null) {
+                            if (endReached) showEmpty() else loadNextPage()
+                        }
                     },
                 )
             adapter =
                 VideoCardAdapter(
                     onClick = { _, pos ->
+                        if (!isResumed || denied || !sameProfile()) return@VideoCardAdapter
                         requireContext().openVideoFromPlaybackHandle(
                             playbackHandle = playbackHandle(),
                             position = pos,
@@ -110,7 +194,7 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (dy <= 0) return
-                    if (isLoadingMore || endReached) return
+                    if (isLoadingMore || endReached || awaitingMore || retryPage || retryRefresh || denied) return
                     val lm = recyclerView.layoutManager as? GridLayoutManager ?: return
                     val lastVisible = lm.findLastVisibleItemPosition()
                     val total = adapter.itemCount
@@ -126,9 +210,12 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
                 callbacks =
                     object : DpadGridController.Callbacks {
                         override fun onTopEdge(): Boolean {
-                            binding.btnBack.requestFocus()
+                            binding.search.requestFocus()
                             return true
                         }
+
+                        override fun onBottomEdge(): Boolean =
+                            !isLoadingMore && binding.loadMore.visibility == View.VISIBLE && binding.loadMore.requestFocus()
 
                         override fun onLeftEdge(): Boolean {
                             binding.btnBack.requestFocus()
@@ -137,7 +224,7 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
 
                         override fun onRightEdge() = Unit
 
-                        override fun canLoadMore(): Boolean = !endReached
+                        override fun canLoadMore(): Boolean = !endReached && !denied
 
                         override fun loadMore() {
                             loadNextPage()
@@ -153,16 +240,12 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
         viewportFillMonitor =
             binding.recycler.installGridViewportFillMonitor(
                 isEnabled = { _binding != null && isResumed },
-                canLoadMore = { !isLoadingMore && !endReached },
+                canLoadMore = { !isLoadingMore && !endReached && !awaitingMore && !retryPage && !retryRefresh && !denied },
                 loadMore = { loadNextPage() },
             )
-        binding.swipeRefresh.setOnRefreshListener {
-            pendingFocusFirstItem = true
-            dpadGridController?.parkFocusForDataSetReset()
-            resetAndLoad()
-        }
+        binding.swipeRefresh.setOnRefreshListener { resetAndLoad() }
 
-        if (savedInstanceState == null) {
+        if (adapter.itemCount == 0) {
             pendingFocusFirstItem = true
             binding.recycler.requestFocus()
             binding.swipeRefresh.isRefreshing = true
@@ -171,10 +254,68 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
 
     }
 
+    private fun changeQuery(next: FavoriteQuery) {
+        val b = _binding ?: return
+        if (!isResumed || !sameProfile() || denied || query == next) return
+        query = next
+        renderQuery()
+        b.swipeRefresh.isRefreshing = true
+        resetAndLoad(keepRows = false)
+    }
+
+    private fun renderQuery() {
+        binding.tvTitle.text = if (denied) "" else title.ifBlank { getString(R.string.my_fav_default_title) }
+        binding.search.visibility = if (denied) View.GONE else View.VISIBLE
+        binding.sort.visibility = if (denied) View.GONE else View.VISIBLE
+        binding.search.isActivated = query.keyword.isNotEmpty()
+        binding.search.text = if (query.keyword.isEmpty()) getString(R.string.library_search)
+            else getString(R.string.library_query, query.keyword)
+        binding.sort.isActivated = query.order != FavoriteOrder.SAVED
+        binding.sort.text = getString(R.string.library_order, query.order.label)
+    }
+
+    private fun renderPagingAction() {
+        val b = _binding ?: return
+        val visible = ::adapter.isInitialized && adapter.itemCount > 0 &&
+            (retryRefresh || !endReached && (retryPage || awaitingMore))
+        b.loadMore.visibility = if (visible) View.VISIBLE else View.GONE
+        b.loadMore.setText(when {
+            retryRefresh -> R.string.library_refresh_failed
+            retryPage -> R.string.library_failed
+            else -> R.string.library_more_result
+        })
+    }
+
+    private fun showEmpty() {
+        val b = _binding ?: return
+        b.empty.setText(when {
+            loginRequired -> R.string.my_folders_login
+            retryPage || retryRefresh || denied -> R.string.library_failed
+            awaitingMore -> R.string.library_more_result
+            query.keyword.isNotEmpty() -> R.string.library_empty_reset
+            else -> R.string.library_empty_favorites
+        })
+        b.loadMore.visibility = View.GONE
+        b.empty.visibility = View.VISIBLE
+        pendingFocusFirstItem = false
+        dpadGridController?.unparkFocusAfterDataSetReset()
+        if (isResumed && (b.recycler.hasFocus() || activity?.currentFocus == null)) b.empty.requestFocus()
+    }
+
     override fun onResume() {
         super.onResume()
+        if (!sameProfile() || !::adapter.isInitialized || binding.recycler.adapter == null) {
+            requestToken++
+            pageJob?.cancel()
+            binding.root.visibility = View.INVISIBLE
+            AppToast.show(requireContext(), getString(R.string.library_profile_changed))
+            parentFragmentManager.popBackStack()
+            return
+        }
         applyBackButtonSizing()
+        if (loginRequired && !isLoadingMore) resetAndLoad()
         (binding.recycler.layoutManager as? GridLayoutManager)?.spanCount = spanCountForWidth(resources)
+        if (pendingFocusFirstItem && adapter.itemCount > 0) maybeFocusFirstItem()
         viewportFillMonitor?.scheduleCheck()
     }
 
@@ -201,62 +342,125 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
 
     override fun handleRefreshKey(): Boolean {
         val b = _binding ?: return false
-        if (!isResumed) return false
+        if (!isResumed || !sameProfile() || !::adapter.isInitialized) return false
         if (b.swipeRefresh.isRefreshing) return true
         b.swipeRefresh.isRefreshing = true
-        pendingFocusFirstItem = true
-        dpadGridController?.parkFocusForDataSetReset()
         resetAndLoad()
         return true
     }
 
-    private fun resetAndLoad() {
-        pendingFocusFirstItem = true
-        dpadGridController?.parkFocusForDataSetReset()
-        loadedStableKeys.clear()
-        isLoadingMore = false
-        endReached = false
-        page = 1
+    private fun sameProfile() = BiliClient.cookies.hasSessData() && folderProfile == BiliClient.profileKey()
+
+    private fun resetAndLoad(keepRows: Boolean = true) {
         requestToken++
-        dpadGridController?.clearPendingFocusAfterLoadMore()
-        adapter.submit(emptyList())
+        pageJob?.cancel()
+        isLoadingMore = false
+        dpadGridController?.restoreFocusAfterLoadFailure()
+        binding.swipeRefresh.isRefreshing = true
+        if (!keepRows) {
+            pages = FavoritePages()
+            pendingFocusFirstItem = true
+            retryPage = false
+            retryRefresh = false
+            awaitingMore = false
+            binding.empty.visibility = View.GONE
+            binding.loadMore.visibility = View.GONE
+            adapter.submit(emptyList())
+        }
         loadNextPage(isRefresh = true)
     }
 
     private fun loadNextPage(isRefresh: Boolean = false) {
-        if (isLoadingMore || endReached) return
+        if (isLoadingMore || (!isRefresh && (endReached || denied)) || !sameProfile()) return
         val token = requestToken
+        val activeQuery = query
+        val previousSize = adapter.itemCount
         isLoadingMore = true
-        viewLifecycleOwner.lifecycleScope.launch {
+        pageJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                var targetPage = page
-                var loadedPage: Pair<List<blbl.cat3399.core.model.VideoCard>, Boolean>? = null
-                while (loadedPage == null) {
-                    val res = BiliApi.favFolderResources(mediaId = mediaId, pn = targetPage, ps = 20)
-                    if (token != requestToken) return@launch
-                    val hasMore = res.hasMore
-                    val visibleItems = VideoCardVisibilityFilter.filterVisibleFresh(res.items, loadedStableKeys)
-                    targetPage++
-                    if (visibleItems.isNotEmpty() || !hasMore) {
-                        loadedPage = visibleItems to hasMore
+                val target = if (isRefresh) FavoritePages() else pages
+                val visibleItems = target.load { page ->
+                    BiliApi.favFolderResources(
+                        mediaId = mediaId, pn = page, ps = FavoritePages.PAGE_SIZE, query = activeQuery,
+                    ).takeIf { token == requestToken && sameProfile() }
+                } ?: return@launch
+                if (token != requestToken || !sameProfile()) return@launch
+                if (denied) {
+                    loginRequired = false
+                    denied = false
+                    renderQuery()
+                }
+                if (isRefresh) {
+                    pages = target
+                    val recycler = binding.recycler
+                    pendingFocusFirstItem = pendingFocusFirstItem || recycler.hasFocus() || binding.empty.hasFocus() ||
+                        binding.loadMore.hasFocus() || activity?.currentFocus == null
+                    dpadGridController?.clearPendingFocusAfterLoadMore()
+                    if (recycler.hasFocus()) dpadGridController?.parkFocusForDataSetReset()
+                    adapter.submit(visibleItems)
+                    dpadGridController?.unparkFocusAfterDataSetReset()
+                    if (visibleItems.isNotEmpty()) recycler.scrollToPosition(0)
+                } else adapter.append(visibleItems)
+                retryPage = false
+                retryRefresh = false
+                awaitingMore = !endReached && visibleItems.isEmpty()
+                if (adapter.itemCount == 0) {
+                    showEmpty()
+                    return@launch
+                }
+                val focusFooter = binding.loadMore.hasFocus()
+                binding.empty.visibility = View.GONE
+                if (!isRefresh && focusFooter && !awaitingMore) {
+                    val recycler = binding.recycler
+                    recycler.requestFocusAdapterPositionReliable(
+                        position = previousSize.coerceAtMost(adapter.itemCount - 1),
+                        smoothScroll = false,
+                        isAlive = { _binding?.recycler === recycler && isResumed && requestToken == token },
+                        onFocused = {},
+                    )
+                } else {
+                    maybeFocusFirstItem()
+                }
+                if (visibleItems.isEmpty()) {
+                    dpadGridController?.restoreFocusAfterLoadFailure()
+                    if (awaitingMore) AppToast.show(requireContext(), getString(R.string.library_more_result))
+                } else {
+                    _binding?.recycler?.postIfAlive(isAlive = { _binding != null && token == requestToken }) {
+                        dpadGridController?.consumePendingFocusAfterLoadMore()
                     }
                 }
-                val (visibleItems, hasMore) = checkNotNull(loadedPage)
-                if (token != requestToken) return@launch
-                visibleItems.forEach { loadedStableKeys.add(it.stableKey()) }
-                if (isRefresh) adapter.submit(visibleItems) else adapter.append(visibleItems)
-                maybeFocusFirstItem()
-                _binding?.recycler?.postIfAlive(isAlive = { _binding != null }) { dpadGridController?.consumePendingFocusAfterLoadMore() }
-                endReached = !hasMore
-                page = targetPage
+                if (visibleItems.isNotEmpty()) viewportFillMonitor?.scheduleCheck()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("MyFavDetail", "load failed mediaId=$mediaId", t)
-                context?.let { AppToast.show(it, getString(R.string.error_load_retry)) }
+                if (token != requestToken || !sameProfile()) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
+                val code = (t as? BiliApiException)?.apiCode
+                if (code == -101 || code == -403 || code == 53013) {
+                    denied = true
+                    loginRequired = code == -101
+                    query = FavoriteQuery()
+                    renderQuery()
+                    pages = FavoritePages()
+                    adapter.submit(emptyList())
+                }
+                pendingFocusFirstItem = false
+                retryRefresh = isRefresh && adapter.itemCount > 0
+                retryPage = !retryRefresh
+                if (adapter.itemCount == 0) showEmpty()
+                AppLog.e("MyFavDetail", "load failed error=${t.javaClass.simpleName}")
+                if (isResumed && !loginRequired) AppToast.show(requireContext(), getString(R.string.error_load_retry))
             } finally {
-                if (token == requestToken) _binding?.swipeRefresh?.isRefreshing = false
-                isLoadingMore = false
-                viewportFillMonitor?.scheduleCheck()
+                if (token == requestToken && _binding != null) {
+                    binding.swipeRefresh.isRefreshing = false
+                    isLoadingMore = false
+                    renderPagingAction()
+                    if (!sameProfile()) {
+                        binding.root.visibility = View.INVISIBLE
+                        pages = FavoritePages()
+                        adapter.submit(emptyList())
+                        if (isResumed && !parentFragmentManager.isStateSaved) parentFragmentManager.popBackStack()
+                    }
+                }
             }
         }
     }
@@ -265,54 +469,73 @@ class MyFavFolderDetailFragment : Fragment(), RefreshKeyHandler {
         if (!pendingFocusFirstItem) return
         if (_binding == null) return
         val recycler = binding.recycler
-        val isUiAlive = { _binding != null && isResumed }
+        val token = requestToken
+        val isUiAlive = { _binding?.recycler === recycler && isResumed && token == requestToken }
         recycler.requestFocusFirstItemOrSelfAfterRefresh(
             itemCount = adapter.itemCount,
             smoothScroll = false,
             isAlive = isUiAlive,
-            onDone = { pendingFocusFirstItem = false },
+            onDone = {
+                pendingFocusFirstItem = false
+                dpadGridController?.unparkFocusAfterDataSetReset()
+            },
         )
     }
 
     override fun onDestroyView() {
+        requestToken++
+        pageJob?.cancel()
+        pageJob = null
+        isLoadingMore = false
+        lastAppliedHeaderSizingScale = null
         dpadGridController?.release()
         dpadGridController = null
         viewportFillMonitor?.release()
         viewportFillMonitor = null
+        binding.recycler.adapter = null
         _binding = null
         super.onDestroyView()
     }
 
     private fun openDetail(position: Int) {
+        if (!isResumed || denied || !sameProfile()) return
         requireContext().openVideoDetailFromPlaybackHandle(playbackHandle(), position)
     }
 
-    private fun playbackHandle() =
-        buildPagedVideoCardPlaybackHandle(
+    private fun playbackHandle(): blbl.cat3399.feature.video.VideoCardPlaybackHandle {
+        val activeQuery = query
+        val folderId = mediaId
+        val profile = BiliClient.profileKey()
+        return buildPagedVideoCardPlaybackHandle(
             source = "MyFavFolderDetail:$mediaId",
             cardsProvider = adapter::snapshot,
-            nextCursorProvider = { page },
+            nextCursorProvider = { pages.next },
             hasMoreProvider = { !endReached },
         ) { targetPage ->
             val pageNum = targetPage.coerceAtLeast(1)
-            val res = BiliApi.favFolderResources(mediaId = mediaId, pn = pageNum, ps = 20)
+            check(BiliClient.cookies.hasSessData() && profile == BiliClient.profileKey())
+            val res = BiliApi.favFolderResources(mediaId = folderId, pn = pageNum, ps = FavoritePages.PAGE_SIZE, query = activeQuery)
+            check(BiliClient.cookies.hasSessData() && profile == BiliClient.profileKey())
             VideoCardPlaylistPage(
                 cards = res.items,
                 nextCursor = pageNum + 1,
                 hasMore = res.hasMore,
-                canAdvance = res.hasMore && res.items.isNotEmpty(),
             )
         }
+
+    }
 
     companion object {
         private const val ARG_MEDIA_ID = "media_id"
         private const val ARG_TITLE = "title"
+        private const val ARG_PROFILE = "profile"
 
         fun newInstance(mediaId: Long, title: String): MyFavFolderDetailFragment =
             MyFavFolderDetailFragment().apply {
                 arguments = Bundle().apply {
                     putLong(ARG_MEDIA_ID, mediaId)
                     putString(ARG_TITLE, title)
+                    putString(ARG_PROFILE, BiliClient.profileKey())
                 }
             }
     }

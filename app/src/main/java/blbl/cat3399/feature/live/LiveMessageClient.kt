@@ -31,9 +31,6 @@ class LiveMessageClient(
     data class LiveDanmakuEvent(
         val text: String,
         val color: Int,
-        val eventTimeMs: Long,
-        val sendTimeMs: Long?,
-        val rndTimeMs: Long?,
     )
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
@@ -43,7 +40,7 @@ class LiveMessageClient(
     private var authTimeoutTask: ScheduledFuture<*>? = null
     private var reconnectTask: ScheduledFuture<*>? = null
 
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
     @Volatile private var seq: Int = 1
     @Volatile private var authed: Boolean = false
     @Volatile private var closed: Boolean = false
@@ -54,11 +51,12 @@ class LiveMessageClient(
     private var hosts: List<BiliApi.LiveDanmuHost> = emptyList()
 
     suspend fun connect() {
-        closed = false
+        if (closed) return
         reconnectAttempt = 0
         hostIndex = 0
 
         val info = BiliApi.liveDanmuInfo(roomId)
+        if (closed) return
         val token = info.token
         val hosts = preferHosts(info.hosts)
         if (hosts.isEmpty() || token.isBlank()) {
@@ -76,6 +74,7 @@ class LiveMessageClient(
         return preferred + others
     }
 
+    @Synchronized
     fun close() {
         closed = true
         heartbeatTask?.cancel(true)
@@ -89,6 +88,7 @@ class LiveMessageClient(
         scheduler.shutdownNow()
     }
 
+    @Synchronized
     private fun connectCurrentHost() {
         if (closed) return
         val host = hosts.getOrNull(hostIndex)
@@ -131,6 +131,7 @@ class LiveMessageClient(
         ws = BiliClient.apiOkHttp.newWebSocket(req, Listener())
     }
 
+    @Synchronized
     private fun scheduleReconnect(reason: String) {
         if (closed) return
         if (hosts.isEmpty()) return
@@ -150,6 +151,7 @@ class LiveMessageClient(
         AppLog.w("LiveWs", "scheduleReconnect roomId=$roomId reason=$reason")
     }
 
+    @Synchronized
     private fun startHeartbeat() {
         if (closed) return
         heartbeatTask?.cancel(true)
@@ -169,7 +171,8 @@ class LiveMessageClient(
 
     private inner class Listener(
     ) : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
+        override fun onOpen(webSocket: WebSocket, response: Response) = synchronized(this@LiveMessageClient) {
+            if (closed || webSocket !== ws) return@synchronized
             onStatus("弹幕已连接")
             val uid =
                 if (!BiliClient.cookies.hasSessData()) {
@@ -210,6 +213,7 @@ class LiveMessageClient(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (closed || webSocket !== ws) return
             val data = bytes.toByteArray()
             runCatching { handlePacketBytes(data) }
                 .onFailure { AppLog.w("LiveWs", "handle ws packet failed size=${data.size}", it) }
@@ -221,18 +225,21 @@ class LiveMessageClient(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (closed || webSocket !== ws) return
             onStatus("弹幕连接失败：${t.message}")
             AppLog.w("LiveWs", "onFailure roomId=$roomId code=${response?.code}", t)
             scheduleReconnect("onFailure code=${response?.code} ${t::class.java.simpleName}:${t.message}")
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (closed || webSocket !== ws) return
             onStatus("弹幕断开：$code $reason")
             runCatching { webSocket.close(code, reason) }
             scheduleReconnect("onClosing $code $reason")
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (closed || webSocket !== ws) return
             onStatus("弹幕已断开：$code $reason")
             scheduleReconnect("onClosed $code $reason")
         }
@@ -289,26 +296,7 @@ class LiveMessageClient(
                     val extra = info.optJSONArray(0) ?: return@runCatching 0xFFFFFF
                     extra.optInt(3, 0xFFFFFF)
                 }.getOrDefault(0xFFFFFF)
-            val rndTimeMs =
-                runCatching {
-                    val extra = info.optJSONArray(0) ?: return@runCatching null
-                    extra.optLong(4, 0L).takeIf { it > 0L }
-                }.getOrNull()
-            val sendTimeMs = obj.optLong("send_time", 0L).takeIf { it > 0L }
-            val eventTimeMs = rndTimeMs ?: sendTimeMs ?: System.currentTimeMillis()
-            AppLog.i(
-                "LiveDanmaku",
-                "ws room=$roomId event=$eventTimeMs send=$sendTimeMs rnd=$rndTimeMs color=$color textLen=${msg.length}",
-            )
-            onDanmaku(
-                LiveDanmakuEvent(
-                    text = msg,
-                    color = color,
-                    eventTimeMs = eventTimeMs,
-                    sendTimeMs = sendTimeMs,
-                    rndTimeMs = rndTimeMs,
-                ),
-            )
+            if (!closed) onDanmaku(LiveDanmakuEvent(text = msg, color = color))
             return
         }
         when (cmd.substringBefore(':')) {

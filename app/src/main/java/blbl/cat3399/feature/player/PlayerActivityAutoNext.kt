@@ -2,6 +2,7 @@ package blbl.cat3399.feature.player
 
 import android.os.SystemClock
 import android.view.View
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import blbl.cat3399.core.prefs.AppPrefs
@@ -81,6 +82,7 @@ private fun PlayerActivity.shouldShowAutoNextHintFallback(mode: String): Boolean
 }
 
 internal fun PlayerActivity.isAutoNextUiBlocked(): Boolean {
+    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return true
     if (osdMode != PlayerActivity.OsdMode.Hidden) return true
     if (transientSeekOsdVisible) return true
     if (isSidePanelVisible()) return true
@@ -192,7 +194,8 @@ internal fun PlayerActivity.dismissAutoNextHint() {
 }
 
 internal fun PlayerActivity.maybeWarmUpAutoNextTarget() {
-    when (resolvedPlaybackMode()) {
+    if (initialSourcePending || !firstFrameSignal.isCompleted) return
+    when (autoPlaybackMode()) {
         AppPrefs.PLAYER_PLAYBACK_MODE_RECOMMEND,
         AppPrefs.PLAYER_PLAYBACK_MODE_PARTS_LIST_THEN_RECOMMEND,
         -> ensureRecommendCardsLoadedForAutoNext()
@@ -202,7 +205,7 @@ internal fun PlayerActivity.maybeWarmUpAutoNextTarget() {
 }
 
 internal fun PlayerActivity.resolveAutoNextTargetByPlaybackMode(preloadRecommendation: Boolean): AutoNextTarget? {
-    return when (resolvedPlaybackMode()) {
+    return when (autoPlaybackMode()) {
         AppPrefs.PLAYER_PLAYBACK_MODE_PAGE_LIST -> resolvePageAutoNextTarget()
         AppPrefs.PLAYER_PLAYBACK_MODE_PARTS_LIST -> resolvePartsAutoNextTarget()
         AppPrefs.PLAYER_PLAYBACK_MODE_PARTS_LIST_THEN_RECOMMEND ->
@@ -257,6 +260,8 @@ private fun PlayerActivity.resolveRecommendedAutoNextTarget(preloadRecommendatio
 }
 
 internal fun PlayerActivity.playAutoNextTarget(target: AutoNextTarget) {
+    if (timeline.loop.active) return
+    if (pauseForSleepTimerIfDue(ended = true)) return
     when (target) {
         is AutoNextTarget.Page -> playPageListIndex(target.index)
         is AutoNextTarget.Parts -> playPartsListIndex(target.index)
@@ -307,8 +312,9 @@ internal fun PlayerActivity.maybeStartAutoNextAfterEndedCountdown() {
         return
     }
 
-    val mode = resolvedPlaybackMode()
+    val mode = autoPlaybackMode()
     if (!autoNextModeAllowsNext(mode)) {
+        if (sleepTimer.option == SleepOption.NEXT) pauseForSleepTimerIfDue(ended = true, hasNext = false)
         clearAutoNextState(reason = "ended_mode", resetUserCancellation = false)
         return
     }
@@ -352,8 +358,9 @@ internal fun PlayerActivity.maybeStartAutoNextAfterEndedCountdown() {
                 clearAutoNextState(reason = "ended_cancelled", resetUserCancellation = false)
                 return@launch
             }
-            val modeNow = resolvedPlaybackMode()
+            val modeNow = autoPlaybackMode()
             if (!autoNextModeAllowsNext(modeNow)) {
+                if (sleepTimer.option == SleepOption.NEXT) pauseForSleepTimerIfDue(ended = true, hasNext = false)
                 clearAutoNextState(reason = "ended_mode", resetUserCancellation = false)
                 return@launch
             }
@@ -381,6 +388,7 @@ internal fun PlayerActivity.maybeStartAutoNextAfterEndedCountdown() {
 }
 
 internal fun PlayerActivity.maybeUpdateAutoNext(posMs: Long, durationMs: Long) {
+    if (timeline.loop.active || sleepTimer.blocksNext) return
     val engine = player ?: return
     if (engine.playbackState == Player.STATE_ENDED) {
         // After END we defer auto-next until all OSD/panels are fully closed.
@@ -433,7 +441,7 @@ internal fun PlayerActivity.maybeUpdateAutoNext(posMs: Long, durationMs: Long) {
             binding.tvSeekHint.visibility == View.VISIBLE &&
             binding.tvSeekHint.text?.toString() == msg
     if (target == autoNextPending && showing) return
-    trace?.log("autonext:pending", "mode=${resolvedPlaybackMode()} target=${target.javaClass.simpleName}")
+    trace?.log("autonext:pending", "mode=${autoPlaybackMode()} target=${target.javaClass.simpleName}")
     showAutoNextHint(target)
 }
 
@@ -443,7 +451,7 @@ internal fun PlayerActivity.restartCurrentPlaybackFromBeginning(
     showHint: Boolean,
 ) {
     clearAutoNextState(reason = "restart", resetUserCancellation = true)
-    engine.seekTo(0)
+    engine.seekTo(timeline.loop.startMs?.takeIf { timeline.loop.active } ?: 0L)
     engine.playWhenReady = true
     engine.play()
     if (showControls) setControlsVisible(true)

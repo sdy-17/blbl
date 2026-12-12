@@ -7,11 +7,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
-import androidx.recyclerview.widget.StaggeredGridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import blbl.cat3399.R
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.paging.PagedGridStateMachine
@@ -48,6 +49,7 @@ class SearchRenderer internal constructor(
     val suggestAdapter: SearchSuggestAdapter get() = adapters.suggestAdapter
     val hotAdapter: SearchHotAdapter get() = adapters.hotAdapter
     val videoAdapter get() = adapters.videoAdapter
+    val bangumiAdapter get() = adapters.bangumiAdapter
     val mediaAdapter get() = adapters.mediaAdapter
     val liveAdapter get() = adapters.liveAdapter
     val userAdapter get() = adapters.userAdapter
@@ -117,11 +119,10 @@ class SearchRenderer internal constructor(
             },
         )
 
+        // Both side columns have a fixed viewport. A gap-disabled staggered layout can collapse
+        // to its padding after an async diff even when the adapter contains rows.
         binding.recyclerSuggest.adapter = suggestAdapter
-        binding.recyclerSuggest.layoutManager =
-            StaggeredGridLayoutManager(1, StaggeredGridLayoutManager.VERTICAL).apply {
-                gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
-            }
+        binding.recyclerSuggest.layoutManager = LinearLayoutManager(viewContext)
         (binding.recyclerSuggest.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.recyclerSuggest.addOnChildAttachStateChangeListener(
             object : RecyclerView.OnChildAttachStateChangeListener {
@@ -143,15 +144,6 @@ class SearchRenderer internal constructor(
                                 if (pos == 0) {
                                     binding.tvQuery.requestFocus()
                                     return@setDpadItemKeyHandler true
-                                }
-                                // Top edge: don't escape to sidebar.
-                                if (!binding.recyclerSuggest.canScrollVertically(-1)) {
-                                    val lm =
-                                        binding.recyclerSuggest.layoutManager as? StaggeredGridLayoutManager
-                                            ?: return@setDpadItemKeyHandler false
-                                    val first = IntArray(lm.spanCount)
-                                    lm.findFirstVisibleItemPositions(first)
-                                    if (first.any { it == pos }) return@setDpadItemKeyHandler true
                                 }
                                 false
                             }
@@ -218,10 +210,7 @@ class SearchRenderer internal constructor(
             ).also { it.install() }
 
         binding.recyclerHot.adapter = hotAdapter
-        binding.recyclerHot.layoutManager =
-            StaggeredGridLayoutManager(1, StaggeredGridLayoutManager.VERTICAL).apply {
-                gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_NONE
-            }
+        binding.recyclerHot.layoutManager = LinearLayoutManager(viewContext)
         (binding.recyclerHot.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.recyclerHot.addOnChildAttachStateChangeListener(
             object : RecyclerView.OnChildAttachStateChangeListener {
@@ -243,15 +232,6 @@ class SearchRenderer internal constructor(
                                 if (pos == 0) {
                                     binding.tvQuery.requestFocus()
                                     return@setOnKeyListener true
-                                }
-                                // Top edge: don't escape to sidebar.
-                                if (!binding.recyclerHot.canScrollVertically(-1)) {
-                                    val lm =
-                                        binding.recyclerHot.layoutManager as? StaggeredGridLayoutManager
-                                            ?: return@setOnKeyListener false
-                                    val first = IntArray(lm.spanCount)
-                                    lm.findFirstVisibleItemPositions(first)
-                                    if (first.any { it == pos }) return@setOnKeyListener true
                                 }
                                 false
                             }
@@ -290,7 +270,7 @@ class SearchRenderer internal constructor(
 
         binding.btnBackspace.setOnClickListener {
             val query = state.query
-            if (query.isNotEmpty()) interactor.setQuery(query.dropLast(1))
+            if (query.isNotEmpty()) interactor.setQuery(SearchInput.backspace(query))
         }
         binding.btnBackspace.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
@@ -326,7 +306,7 @@ class SearchRenderer internal constructor(
         }
 
         binding.btnClearHistory.setOnClickListener {
-            interactor.clearHistory()
+            fragment.confirmClearHistory()
         }
         binding.btnClearHistory.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
@@ -357,6 +337,13 @@ class SearchRenderer internal constructor(
 
     private fun setupQueryInput() {
         val input = binding.tvQuery
+        for (button in listOf(binding.btnPhoneInput, binding.btnVoiceInput)) {
+            button.setOnKeyListener { _, key, event ->
+                if (event.action != KeyEvent.ACTION_DOWN || key != KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener false
+                if (isResultsVisible()) focusSelectedTab() else focusFirstKey()
+                true
+            }
+        }
 
         var imeEditMode = false
 
@@ -432,6 +419,8 @@ class SearchRenderer internal constructor(
                     true
                 }
 
+                KeyEvent.KEYCODE_DPAD_RIGHT -> !imeEditMode && binding.btnPhoneInput.requestFocus()
+
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (imeEditMode) return@setOnKeyListener false
                     // Prevent focus escaping to sidebar.
@@ -450,7 +439,7 @@ class SearchRenderer internal constructor(
 
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
                     if (imeEditMode) return@setOnKeyListener false
-                    focusLastKey()
+                    if (isResultsVisible()) focusSelectedTab() else focusLastKey()
                     true
                 }
 
@@ -472,7 +461,7 @@ class SearchRenderer internal constructor(
                 callbacks =
                     object : DpadGridController.Callbacks {
                         override fun onTopEdge(): Boolean {
-                            focusSelectedTab()
+                            if (!focusRetry()) focusSelectedTab()
                             return true
                         }
 
@@ -484,7 +473,8 @@ class SearchRenderer internal constructor(
                             switchToNextTabFromContentEdge()
                         }
 
-                        override fun canLoadMore(): Boolean = !pagingForCurrentTab().snapshot().endReached
+                        override fun canLoadMore(): Boolean =
+                            !state.isRefreshing(state.currentTabIndex) && !pagingForCurrentTab().snapshot().endReached
 
                         override fun loadMore() {
                             interactor.loadNextPage()
@@ -537,7 +527,7 @@ class SearchRenderer internal constructor(
                         }
 
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            focusFirstResultCardFromTab()
+                            if (!focusRetry()) focusFirstResultCardFromTab()
                             true
                         }
 
@@ -569,11 +559,24 @@ class SearchRenderer internal constructor(
             binding.tvQuery.requestFocus()
             true
         }
-        binding.tvResultsPlaceholder.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_UP) {
-                return@setOnKeyListener false
+        binding.tvResultsPlaceholder.apply {
+            val bg = TypedValue()
+            if (context.theme.resolveAttribute(R.attr.blblFocusBgRound, bg, true)) setBackgroundResource(bg.resourceId)
+            val inset = (8 * resources.displayMetrics.density).toInt()
+            setPadding(inset * 2, inset, inset * 2, inset)
+            setOnKeyListener { _, keyCode, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> focusSelectedTab()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if ((binding.recyclerResults.adapter?.itemCount ?: 0) > 0) {
+                            requestFocusResultsContentFromContentSwitch()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
-            focusSelectedTab()
         }
         updateSortUi()
 
@@ -585,12 +588,21 @@ class SearchRenderer internal constructor(
         keyAdapter.invalidateSizing()
         suggestAdapter.invalidateSizing()
         hotAdapter.invalidateSizing()
+        bangumiAdapter.invalidateSizing()
         mediaAdapter.invalidateSizing()
         liveAdapter.invalidateSizing()
         userAdapter.invalidateSizing()
 
         applyUiScale()
         (binding.recyclerResults.layoutManager as? GridLayoutManager)?.spanCount = spanCountForCurrentTab()
+        if (isResultsVisible() && !pagingForCurrentTab().snapshot().isLoading) {
+            if (state.hasMemoryForTab(state.currentTabIndex) || state.resultPage(state.currentTabIndex).refreshFailed) {
+                updateCurrentResultState()
+            } else if (binding.tvResultsPlaceholder.visibility != View.VISIBLE) {
+                // Recreate a first-page request cancelled with the previous view.
+                interactor.resetAndLoad()
+            }
+        }
         maybeConsumePendingResultFocus()
         restoreMediaFocusIfNeeded()
     }
@@ -607,17 +619,18 @@ class SearchRenderer internal constructor(
         viewContext.openVideoDetailFromPlaybackHandle(videoPlaybackHandle(), position)
     }
 
-    private fun videoPlaybackHandle() =
+    private fun videoPlaybackHandle() = run {
+        val keyword = state.committedQuery
+        val order = state.videoPreset.order.apiValue
+        val filters = state.videoFilters
         buildPagedVideoCardPlaybackHandle(
             source = "Search",
             cardsProvider = videoAdapter::snapshot,
-            nextCursorProvider = { state.videoPaging.snapshot().nextKey },
-            hasMoreProvider = { !state.videoPaging.snapshot().endReached },
+            nextCursorProvider = { state.resultPage(SearchTab.Video.index).visibleCursor().nextKey },
+            hasMoreProvider = { !state.resultPage(SearchTab.Video.index).visibleCursor().endReached },
         ) { page ->
-            val keyword = state.query.trim()
-            val order = state.currentVideoOrder.apiValue
-            val res = blbl.cat3399.core.api.BiliApi.searchVideo(keyword = keyword, page = page, order = order)
-            val hasNextPage = res.pages > 0 && page < res.pages
+            val res = blbl.cat3399.core.api.BiliApi.searchVideo(keyword, page, order, filters)
+            val hasNextPage = res.items.isNotEmpty() && (res.pages <= 0 || page < res.pages)
             VideoCardPlaylistPage(
                 cards = res.items,
                 nextCursor = page + 1,
@@ -625,6 +638,7 @@ class SearchRenderer internal constructor(
                 canAdvance = hasNextPage && res.items.isNotEmpty(),
             )
         }
+    }
 
     fun onShown() {
         // When SearchFragment is hidden via FragmentTransaction.hide(), it stays resumed.
@@ -640,14 +654,22 @@ class SearchRenderer internal constructor(
         resultsGridController = null
         suggestGridController?.release()
         suggestGridController = null
+        // Adapters survive view recreation, their RecyclerView observers must not.
+        binding.recyclerKeys.adapter = null
+        binding.recyclerSuggest.adapter = null
+        binding.recyclerHot.adapter = null
+        binding.recyclerResults.adapter = null
     }
 
     fun isResultsVisible(): Boolean = binding.panelResults.visibility == View.VISIBLE
 
     fun showInput() {
+        val returning = state.resultsVisible
         state.resultsVisible = false
         binding.panelResults.visibility = View.GONE
         binding.panelInput.visibility = View.VISIBLE
+        if (returning && state.hot.expired()) interactor.loadHot()
+        if (returning) interactor.scheduleMiddleList(state.query)
     }
 
     fun showResults() {
@@ -657,6 +679,11 @@ class SearchRenderer internal constructor(
     }
 
     fun setRefreshing(refreshing: Boolean) {
+        if (refreshing) {
+            if (binding.tvResultsPlaceholder.hasFocus()) focusSelectedTab()
+            setInlineRetry(false)
+            binding.tvResultsPlaceholder.visibility = View.GONE
+        }
         binding.swipeRefresh.isRefreshing = refreshing
     }
 
@@ -672,18 +699,66 @@ class SearchRenderer internal constructor(
         resultsGridController?.clearPendingFocusAfterLoadMore()
     }
 
-    fun onResultsApplied(isRefresh: Boolean) {
-        binding.recyclerResults.postIfAlive(isAlive = { !released }) {
+    internal fun restorePendingLoadFocus() {
+        resultsGridController?.restoreFocusAfterLoadFailure()
+    }
+
+    private fun focusRetry(): Boolean =
+        binding.tvResultsPlaceholder.visibility == View.VISIBLE &&
+            state.resultPage(state.currentTabIndex).refreshFailed && binding.tvResultsPlaceholder.requestFocus()
+
+    /** A failed refresh must leave the grid actionable. Put its retry target above, never over, the cards. */
+    private fun setInlineRetry(show: Boolean) {
+        val swipe = binding.swipeRefresh
+        val params = swipe.layoutParams as ConstraintLayout.LayoutParams
+        val top = if (show) binding.tvResultsPlaceholder.id else binding.tabLayout.id
+        if (params.topToBottom == top) return
+        params.topToBottom = top
+        swipe.layoutParams = params
+        val placeholder = binding.tvResultsPlaceholder
+        val textParams = placeholder.layoutParams as ConstraintLayout.LayoutParams
+        textParams.topMargin = if (show) 0 else (32 * placeholder.resources.displayMetrics.density).toInt()
+        placeholder.layoutParams = textParams
+    }
+
+    fun onLoadFailed(isRefresh: Boolean) {
+        state.pendingFocusFirstResultCardAfterRefresh = false
+        if (isRefresh) {
             updateCurrentResultState()
+            if (fragment.isResumed && !fragment.isHidden && (binding.recyclerResults.adapter?.itemCount ?: 0) == 0) {
+                val focus = fragment.activity?.currentFocus
+                if (focus == null || FocusTreeUtils.isDescendantOf(focus, binding.panelResults)) focusRetry()
+            }
+        } else {
+            restorePendingLoadFocus()
+        }
+    }
+
+    private fun resultFocusGuard(): () -> Boolean {
+        val tab = state.currentTabIndex
+        val version = pagingForCurrentTab().snapshot().generation
+        return {
+            !released && fragment.isResumed && !fragment.isHidden && isResultsVisible() &&
+                state.currentTabIndex == tab && pagingForCurrentTab().snapshot().generation == version
+        }
+    }
+
+    fun onResultsApplied(isRefresh: Boolean) {
+        updateCurrentResultState()
+        binding.recyclerResults.postIfAlive(isAlive = resultFocusGuard()) {
             if (isRefresh && maybeConsumePendingFocusFirstResultCardAfterRefresh()) return@postIfAlive
             maybeConsumePendingResultFocus()
             resultsGridController?.consumePendingFocusAfterLoadMore()
         }
     }
 
-    fun updateQueryUi() {
+    fun updateQueryHint() {
         val hintText = state.defaultHint ?: viewContext.getString(R.string.tab_search)
         binding.tvQuery.hint = hintText
+    }
+
+    fun updateQueryUi() {
+        updateQueryHint()
         updateQueryAlpha(query = state.query)
 
         val current = binding.tvQuery.text?.toString().orEmpty()
@@ -700,21 +775,9 @@ class SearchRenderer internal constructor(
         binding.tvQuery.alpha = if (query.isBlank()) 0.65f else 1f
     }
 
-    fun updateMiddleUi(history: List<String>, extra: List<String>) {
-        val merged = LinkedHashMap<String, SearchSuggestionItem>()
-        for (s in history) {
-            val key = s.trim().lowercase()
-            if (key.isBlank()) continue
-            if (merged[key] == null) merged[key] = SearchSuggestionItem(keyword = s, isHistory = true)
-        }
-        for (s in extra) {
-            val key = s.trim().lowercase()
-            if (key.isBlank()) continue
-            if (merged[key] == null) merged[key] = SearchSuggestionItem(keyword = s, isHistory = false)
-        }
-        val list = merged.values.toList()
+    fun updateMiddleUi(list: List<SearchSuggestionItem>) {
         binding.recyclerSuggest.visibility = if (list.isNotEmpty()) View.VISIBLE else View.INVISIBLE
-        suggestAdapter.submit(list)
+        submitWords(binding.recyclerSuggest, list, suggestAdapter::submit)
     }
 
     fun focusSuggestionAfterRemoval(removedPosition: Int) {
@@ -726,8 +789,21 @@ class SearchRenderer internal constructor(
         focusHistoryAt(removedPosition.coerceAtMost(count - 1))
     }
 
-    fun updateHotUi(keywords: List<String>) {
-        hotAdapter.submit(keywords)
+    fun updateHotUi(keywords: List<SearchSuggestionItem>) {
+        submitWords(binding.recyclerHot, keywords, hotAdapter::submit)
+    }
+
+    private fun submitWords(
+        recycler: RecyclerView, words: List<SearchSuggestionItem>, submit: (List<SearchSuggestionItem>) -> Unit,
+    ) {
+        val layout = recycler.layoutManager as? LinearLayoutManager
+        val atTop = layout != null && layout.findFirstVisibleItemPosition() <= 0
+        submit(words)
+        // On insert-before-first, LinearLayoutManager otherwise anchors the old first row and
+        // hides the retry action just outside the viewport. Keep a scrolled, focused list in place.
+        if (words.firstOrNull()?.canRetry == true && (atTop || !recycler.hasFocus())) {
+            layout?.scrollToPositionWithOffset(0, 0)
+        }
     }
 
     fun updateClearHistoryButton(term: String) {
@@ -790,7 +866,7 @@ class SearchRenderer internal constructor(
         state.clearPendingResultFocusRequests()
 
         val recycler = binding.recyclerResults
-        val isUiAlive = { !released && fragment.isAdded && fragment.isResumed && isResultsVisible() }
+        val isUiAlive = resultFocusGuard()
         val itemCount = recycler.adapter?.itemCount ?: 0
         if (itemCount <= 0) {
             val focused = fragment.activity?.currentFocus
@@ -838,7 +914,7 @@ class SearchRenderer internal constructor(
         }
 
         val recycler = binding.recyclerResults
-        val isUiAlive = { !released && fragment.isAdded && fragment.isResumed }
+        val isUiAlive = resultFocusGuard()
         val targetPosition = resolvePendingResultFocusTarget(itemCount = adapter.itemCount)
         if (focusInRecycler && focused != null && focused != recycler) {
             val holder = recycler.findContainingViewHolder(focused)
@@ -878,7 +954,7 @@ class SearchRenderer internal constructor(
         captureCurrentFocusedResultPosition()
         binding.tabLayout.getTabAt(next)?.select() ?: return false
         val tabLayout = binding.tabLayout
-        tabLayout.postIfAlive(isAlive = { !released }) {
+        tabLayout.postIfAlive(isAlive = resultFocusGuard()) {
             requestFocusResultsContentFromContentSwitch() || (tabStrip.getChildAt(next)?.requestFocus() == true)
         }
         return true
@@ -894,7 +970,7 @@ class SearchRenderer internal constructor(
         captureCurrentFocusedResultPosition()
         binding.tabLayout.getTabAt(prev)?.select() ?: return false
         val tabLayout = binding.tabLayout
-        tabLayout.postIfAlive(isAlive = { !released }) {
+        tabLayout.postIfAlive(isAlive = resultFocusGuard()) {
             requestFocusResultsContentFromContentSwitch() || (tabStrip.getChildAt(prev)?.requestFocus() == true)
         }
         return true
@@ -994,15 +1070,15 @@ class SearchRenderer internal constructor(
 
     fun focusSelectedTabAfterShow() {
         val tabLayout = binding.tabLayout
-        tabLayout.postIfAlive(isAlive = { !released }) {
-            if (isResultsVisible()) {
-                focusSelectedTab()
-            }
-        }
+        tabLayout.postIfAlive(isAlive = resultFocusGuard()) { focusSelectedTab() }
     }
 
     fun switchTab(pos: Int) {
         if (!isResultsVisible()) return
+        clearPendingFocusAfterLoadMore()
+        state.pendingFocusFirstResultCardAfterRefresh = state.isRefreshing(pos)
+        state.clearPendingResultFocusRequests()
+        setRefreshing(state.isRefreshing(pos))
         binding.recyclerResults.adapter = adapterForTab(pos)
         (binding.recyclerResults.layoutManager as? GridLayoutManager)?.spanCount = spanCountForTab(pos)
         scrollResultsToRememberedPosition(pos)
@@ -1010,19 +1086,31 @@ class SearchRenderer internal constructor(
 
         binding.tvResultsPlaceholder.visibility = View.GONE
         binding.swipeRefresh.visibility = View.VISIBLE
+        if (state.hasMemoryForTab(pos) || state.resultPage(pos).refreshFailed) updateCurrentResultState()
     }
 
     private fun updateCurrentResultState() {
+        val retry = state.resultPage(state.currentTabIndex).refreshFailed
         val hasResults = (binding.recyclerResults.adapter?.itemCount ?: 0) > 0
         binding.swipeRefresh.visibility = View.VISIBLE
-        binding.tvResultsPlaceholder.visibility = if (hasResults) View.GONE else View.VISIBLE
-        if (!hasResults) binding.tvResultsPlaceholder.text = viewContext.getString(R.string.search_no_results)
+        setInlineRetry(retry && hasResults)
+        binding.tvResultsPlaceholder.apply {
+            visibility = if (retry || !hasResults) View.VISIBLE else View.GONE
+            if (retry) {
+                setText(if (hasResults) R.string.feed_retry_refresh else R.string.feed_retry)
+                setOnClickListener { interactor.resetAndLoad() }
+            } else {
+                setOnClickListener(null)
+                isClickable = false
+                if (!hasResults) setText(R.string.search_no_results)
+            }
+        }
     }
 
     fun clearResultsForTab(index: Int) {
         when (state.tabForIndex(index)) {
             SearchTab.Video -> videoAdapter.submit(emptyList())
-            SearchTab.Bangumi -> mediaAdapter.submit(emptyList())
+            SearchTab.Bangumi -> bangumiAdapter.submit(emptyList())
             SearchTab.Media -> mediaAdapter.submit(emptyList())
             SearchTab.Live -> liveAdapter.submit(emptyList())
             SearchTab.User -> userAdapter.submit(emptyList())
@@ -1032,7 +1120,7 @@ class SearchRenderer internal constructor(
     private fun adapterForTab(index: Int): RecyclerView.Adapter<*> =
         when (state.tabForIndex(index)) {
             SearchTab.Video -> videoAdapter
-            SearchTab.Bangumi -> mediaAdapter
+            SearchTab.Bangumi -> bangumiAdapter
             SearchTab.Media -> mediaAdapter
             SearchTab.Live -> liveAdapter
             SearchTab.User -> userAdapter
@@ -1068,7 +1156,9 @@ class SearchRenderer internal constructor(
         when (state.tabForIndex(state.currentTabIndex)) {
             SearchTab.Video -> {
                 binding.btnSort.visibility = View.VISIBLE
-                binding.tvSort.text = viewContext.getString(state.currentVideoOrder.labelRes)
+                val count = state.videoPreset.activeCount
+                val sort = viewContext.getString(state.videoPreset.order.labelRes)
+                binding.tvSort.text = if (count > 0) "$sort · 筛选 $count" else "$sort · 筛选"
             }
 
             SearchTab.Bangumi,
@@ -1101,7 +1191,8 @@ class SearchRenderer internal constructor(
         val safePos = pos.coerceIn(0, adapter.itemCount - 1)
 
         val recycler = binding.recyclerResults
-        recycler.postIfAlive(isAlive = { !released }) {
+        val guard = resultFocusGuard()
+        recycler.postIfAlive(isAlive = guard) {
             val focusedNow = recycler.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus() == true
             if (focusedNow) {
                 state.rememberFocusedResultPosition(state.currentTabIndex, safePos)
@@ -1109,7 +1200,7 @@ class SearchRenderer internal constructor(
                 return@postIfAlive
             }
             recycler.scrollToPosition(safePos)
-            recycler.postIfAlive(isAlive = { !released }) {
+            recycler.postIfAlive(isAlive = guard) {
                 val focusedAfterScroll = recycler.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus() == true
                 if (focusedAfterScroll) {
                     state.rememberFocusedResultPosition(state.currentTabIndex, safePos)
@@ -1233,6 +1324,12 @@ class SearchRenderer internal constructor(
         rescaleMargins(binding.tvQuery, start = true, top = false, end = true, bottom = false)
         rescalePadding(binding.tvQuery, left = true, top = true, right = true, bottom = true)
         rescaleTextSize(binding.tvQuery)
+        for (button in listOf(binding.btnPhoneInput, binding.btnVoiceInput)) {
+            rescaleLayoutSize(button, width = false, height = true)
+            rescaleMargins(button, start = false, top = false, end = true, bottom = false)
+            rescalePadding(button)
+            rescaleTextSize(button)
+        }
 
         rescaleMargins(binding.panelInput, start = false, top = true, end = false, bottom = false)
         rescaleMargins(binding.panelResults, start = false, top = true, end = false, bottom = false)
@@ -1247,7 +1344,7 @@ class SearchRenderer internal constructor(
         }
         rescaleMargins(binding.btnClear, start = false, top = false, end = true, bottom = false)
         rescaleMargins(binding.btnSearch, start = false, top = true, end = false, bottom = false)
-        rescaleMargins(binding.btnClearHistory, start = false, top = true, end = false, bottom = false)
+        rescaleMargins(binding.recyclerSuggest, start = false, top = false, end = false, bottom = true)
         rescaleMargins(binding.btnSort, start = false, top = false, end = true, bottom = false)
 
         (binding.btnClear.getChildAt(0) as? TextView)?.let(::rescaleTextSize)

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/card"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -20,9 +21,11 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingHorizontal="@dimen/search_suggest_padding_h"
-        android:paddingVertical="@dimen/search_suggest_padding_v"
-        android:text="suggest"
+        android:paddingStart="@dimen/search_suggest_padding_h"
+        android:paddingEnd="@dimen/search_suggest_padding_h"
+        android:paddingTop="@dimen/search_suggest_padding_v"
+        android:paddingBottom="@dimen/search_suggest_padding_v"
+        tools:text="suggest"
         android:textColor="?attr/colorOnSurface"
         android:textSize="@dimen/search_suggest_text_size" />
 </com.google.android.material.card.MaterialCardView>

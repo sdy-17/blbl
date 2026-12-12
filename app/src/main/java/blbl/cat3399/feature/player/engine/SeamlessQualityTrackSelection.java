@@ -1,9 +1,11 @@
 package blbl.cat3399.feature.player.engine;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.source.chunk.MediaChunk;
 import androidx.media3.exoplayer.source.chunk.MediaChunkIterator;
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
@@ -39,6 +41,7 @@ final class SeamlessQualitySelectionController {
     }
 }
 
+@OptIn(markerClass = UnstableApi.class)
 final class SeamlessQualityTrackSelectionFactory extends AdaptiveTrackSelection.Factory {
     private final SeamlessQualitySelectionController controller;
 
@@ -90,6 +93,7 @@ final class SeamlessQualityTrackSelectionFactory extends AdaptiveTrackSelection.
             Pattern.compile("video_qn_(\\d+)_codec_(\\d+)_index_\\d+");
 }
 
+@OptIn(markerClass = UnstableApi.class)
 final class UserControlledQualityTrackSelection extends AdaptiveTrackSelection {
     private static final long MIN_BUFFER_TO_RETAIN_US = 1_500_000L;
 

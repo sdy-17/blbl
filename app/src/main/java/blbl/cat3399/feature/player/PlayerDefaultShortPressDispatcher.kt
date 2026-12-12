@@ -2,6 +2,7 @@ package blbl.cat3399.feature.player
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import android.view.KeyEvent
 import blbl.cat3399.core.log.AppLog
 
@@ -90,7 +91,7 @@ internal object PlayerDefaultShortPressDispatcher {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> AudioManager.ADJUST_LOWER
                 KeyEvent.KEYCODE_VOLUME_MUTE,
                 KeyEvent.KEYCODE_MUTE,
-                -> AudioManager.ADJUST_TOGGLE_MUTE
+                -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) AudioManager.ADJUST_TOGGLE_MUTE else return false
 
                 else -> return false
             }

@@ -220,7 +220,7 @@ class TagDetailActivity : BaseActivity() {
         isLoadingMore = true
         val requestPage = page
         val startAt = SystemClock.uptimeMillis()
-        AppLog.d("TagDetail", "load start keyword=${tagName.take(20)} page=$requestPage refresh=$isRefresh t=$startAt")
+        AppLog.d("TagDetail", "load start keywordLength=${tagName.length} page=$requestPage refresh=$isRefresh t=$startAt")
 
         lifecycleScope.launch {
             try {
@@ -231,20 +231,25 @@ class TagDetailActivity : BaseActivity() {
                 visibleItems.forEach { loadedStableKeys.add(it.stableKey()) }
                 if (isRefresh) adapter.submit(visibleItems) else adapter.append(visibleItems)
                 maybeFocusFirstItem()
+                binding.recycler.post {
+                    if (token == requestToken) dpadGridController?.consumePendingFocusAfterLoadMore()
+                }
                 if (!res.hasMore || res.items.isEmpty()) endReached = true
                 page++
                 AppLog.i(
                     "TagDetail",
-                    "load ok keyword=${tagName.take(20)} add=${visibleItems.size} total=${adapter.itemCount} hasMore=${res.hasMore} cost=${SystemClock.uptimeMillis() - startAt}ms",
+                    "load ok keywordLength=${tagName.length} add=${visibleItems.size} total=${adapter.itemCount} hasMore=${res.hasMore} cost=${SystemClock.uptimeMillis() - startAt}ms",
                 )
+                if (visibleItems.isNotEmpty()) viewportFillMonitor?.scheduleCheck()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("TagDetail", "load failed keyword=${tagName.take(20)} page=$page", t)
+                if (token != requestToken) return@launch
+                dpadGridController?.restoreFocusAfterLoadFailure()
+                AppLog.e("TagDetail", "load failed keywordLength=${tagName.length} page=$page error=${t.javaClass.simpleName}")
                 AppToast.show(this@TagDetailActivity, getString(R.string.error_load_retry))
             } finally {
                 if (token == requestToken) binding.swipeRefresh.isRefreshing = false
-                isLoadingMore = false
-                viewportFillMonitor?.scheduleCheck()
+                if (token == requestToken) isLoadingMore = false
             }
         }
     }

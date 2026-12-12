@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <dimen name="splash_logo_width">180dp</dimen>
-    <dimen name="splash_logo_height">186dp</dimen>
+    <dimen name="splash_logo_width">320dp</dimen>
+    <dimen name="splash_logo_height">180dp</dimen>
 
     <!-- Sidebar (baseline 1080p@1.5) -->
     <dimen name="sidebar_width">77dp</dimen>
@@ -192,11 +192,9 @@
     <dimen name="player_side_panel_elevation">10dp</dimen>
     <dimen name="player_side_panel_padding">8dp</dimen>
     <dimen name="player_comments_panel_padding">4dp</dimen>
-    <dimen name="player_side_panel_recycler_padding">4dp</dimen>
     <dimen name="player_settings_recycler_padding_h">4dp</dimen>
     <dimen name="player_comments_recycler_padding_h">6dp</dimen>
     <dimen name="player_comments_recycler_padding_v">6dp</dimen>
-    <dimen name="player_side_panel_content_margin_top">8dp</dimen>
     <dimen name="player_comments_content_margin_top">4dp</dimen>
 
     <dimen name="player_comment_sort_label_text_size">14sp</dimen>

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ocean_backdrop">#0B1320</color>
+    <color name="ocean_surface">#162438</color>
+    <color name="ocean_dialog">#1C3046</color>
+    <color name="ocean_primary">#F4F9FF</color>
+    <color name="ocean_secondary">#B1C4D9</color>
+    <color name="ocean_accent">#62E6D6</color>
+    <color name="ocean_active">#20454F</color>
+    <color name="ocean_weak">#2062E6D6</color>
+    <color name="ocean_pressed">#4762E6D6</color>
+
+    <style name="Theme.Blbl.Base.Ocean" parent="Theme.Blbl.Base.Dark">
+        <item name="android:colorBackground">@color/ocean_backdrop</item>
+        <item name="colorBackground">@color/ocean_backdrop</item>
+        <item name="colorPrimary">@color/ocean_surface</item>
+        <item name="colorPrimaryVariant">@color/ocean_surface</item>
+        <item name="colorOnPrimary">@color/ocean_primary</item>
+        <item name="colorSurface">@color/ocean_surface</item>
+        <item name="colorOnSurface">@color/ocean_primary</item>
+        <item name="blblDialogSurface">@color/ocean_dialog</item>
+        <item name="blblOnPageBackdrop">@color/ocean_primary</item>
+        <item name="blblOnPageBackdropSecondary">@color/ocean_secondary</item>
+        <item name="android:statusBarColor">@color/ocean_backdrop</item>
+        <item name="android:navigationBarColor">@color/ocean_backdrop</item>
+        <item name="android:windowBackground">@color/ocean_backdrop</item>
+        <item name="android:textColorPrimary">@color/ocean_primary</item>
+        <item name="android:textColorSecondary">@color/ocean_secondary</item>
+        <item name="blblAccent">@color/ocean_accent</item>
+        <item name="blblAccentContainer">@color/ocean_active</item>
+        <item name="blblAccentWeak">@color/ocean_weak</item>
+        <item name="blblAccentPressed">@color/ocean_pressed</item>
+        <item name="blblFocusStrokeColor">@color/ocean_focus_stroke</item>
+        <item name="blblFocusStrokeFocusOnlyColor">@color/ocean_focus_only</item>
+    </style>
+
+    <style name="LibraryControl" parent="">
+        <item name="android:background">@drawable/library_control</item>
+        <item name="android:textColor">?attr/blblOnPageBackdrop</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:paddingBottom">6dp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+</resources>

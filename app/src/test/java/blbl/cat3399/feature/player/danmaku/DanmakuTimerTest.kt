@@ -50,5 +50,18 @@ class DanmakuTimerTest {
         assertTrue(position >= timer.currentPositionMs())
     }
 
+    @Test
+    fun hiddenFramesDoNotAdvanceByWallTimeAtThePreviousSpeed() {
+        val timer = DanmakuTimer()
+        timer.step(ns(0), 20_000, true, 3f, 0)
+        timer.suspendFrames()
+        assertEquals(20_200L, timer.step(ns(60_000), 20_200, true, 1f, 0))
+        assertEquals(20_300L, timer.step(ns(60_100), 20_300, true, 1f, 0))
+        timer.suspendFrames()
+        assertEquals(20_300L, timer.step(ns(90_000), 20_250, false, 1f, 0))
+        timer.suspendFrames()
+        assertEquals(2_000L, timer.step(ns(91_000), 2_000, true, 1f, 1))
+    }
+
     private fun ns(milliseconds: Long): Long = milliseconds * 1_000_000L + 1L
 }

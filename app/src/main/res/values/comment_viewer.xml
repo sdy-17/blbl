@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="comment_viewer_close">关闭评论图片</string>
+    <string name="comment_viewer_page">%1$d / %2$d　%3$s</string>
+    <string name="comment_viewer_zoom">确认放大 · 返回关闭</string>
+    <string name="comment_viewer_gallery">左右切图 · 确认放大</string>
+    <string name="comment_viewer_pan">方向键移动 · 确认还原</string>
+    <string name="comment_viewer_retry">等待图片 · 确认重试</string>
+    <string name="comment_viewer_description">评论图片，第 %1$d 张，共 %2$d 张。%3$s</string>
+</resources>

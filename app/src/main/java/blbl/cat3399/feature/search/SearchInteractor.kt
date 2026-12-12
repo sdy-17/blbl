@@ -12,7 +12,8 @@ import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.popup.AppPopup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 class SearchInteractor(
@@ -20,30 +21,64 @@ class SearchInteractor(
     private val state: SearchState,
 ) {
     lateinit var renderer: SearchRenderer
+    private val pageJobs = arrayOfNulls<Job>(SearchTab.entries.size)
+    private var hintJob: Job? = null
+    private var hintVersion = 0L
 
-    private var suggestJob: Job? = null
+    private fun cancelHint() {
+        hintVersion++
+        hintJob?.cancel()
+        hintJob = null
+    }
 
     fun release() {
-        suggestJob?.cancel()
-        suggestJob = null
+        cancelHint()
+        for (i in pageJobs.indices) {
+            val result = state.resultPage(i)
+            result.abort(result.paging.snapshot().generation, failed = false)
+            pageJobs[i]?.cancel()
+        }
+        state.suggestions.cancel()
+        state.hot.cancel()
+    }
+
+    private fun clearPages(clearKeyword: Boolean) {
+        state.discardResultPages(clearKeyword)
+        renderer.clearPendingFocusAfterLoadMore()
+        for (i in pageJobs.indices) {
+            pageJobs[i]?.cancel()
+            pageJobs[i] = null
+            renderer.clearResultsForTab(i)
+        }
+    }
+
+    internal fun discardResults() {
+        cancelHint()
+        state.defaultHint = null
+        state.resultsVisible = false
+        renderer.showInput()
+        clearPages(clearKeyword = true)
+        renderer.setRefreshing(false)
+        renderer.updateQueryHint()
     }
 
     fun reloadHistory() {
-        state.history = BiliClient.prefs.searchHistory
+        val prefs = BiliClient.prefs
+        state.history = if (prefs.privateViewing) emptyList() else prefs.searchHistory
     }
 
     fun renderInputPanelFromState() {
+        reloadHistory()
         renderer.updateQueryUi()
-        renderer.updateMiddleUi(historyMatches(state.query), extra = state.suggestKeywords)
+        renderSuggestions()
         renderer.updateClearHistoryButton(state.query)
-        renderer.updateHotUi(state.hotKeywords)
+        renderHot()
     }
 
     fun clearHistory() {
         BiliClient.prefs.clearSearchHistory()
         reloadHistory()
-        state.suggestKeywords = emptyList()
-        renderer.updateMiddleUi(historyMatches(state.query), extra = state.suggestKeywords)
+        renderSuggestions()
         renderer.updateClearHistoryButton(state.query)
         renderer.focusFirstKey()
     }
@@ -51,32 +86,48 @@ class SearchInteractor(
     fun removeHistory(keyword: String, position: Int) {
         BiliClient.prefs.removeSearchHistory(keyword)
         reloadHistory()
-        renderer.updateMiddleUi(historyMatches(state.query), extra = state.suggestKeywords)
+        renderSuggestions()
         renderer.updateClearHistoryButton(state.query)
         renderer.focusSuggestionAfterRemoval(position)
     }
 
+    private fun renderSuggestions() {
+        renderer.updateMiddleUi(state.suggestions.rows(historyMatches(state.query)))
+    }
+
+    private fun renderHot() = renderer.updateHotUi(state.hot.rows())
+
     fun loadHotAndDefault() {
-        fragment.viewLifecycleOwner.lifecycleScope.launch {
-            runCatching {
-                val hint = BiliApi.searchDefaultText()
-                state.defaultHint = hint
-                renderer.updateQueryUi()
+        loadHot()
+        cancelHint()
+        val version = hintVersion
+        val owner = BiliClient.profileKey()
+        val privateViewing = BiliClient.prefs.privateViewing
+        hintJob = fragment.viewLifecycleOwner.lifecycleScope.launch {
+            val hint = try {
+                BiliApi.searchDefaultText()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@launch
             }
+            if (version != hintVersion || owner != BiliClient.profileKey() ||
+                privateViewing != BiliClient.prefs.privateViewing || fragment.view == null
+            ) return@launch
+            state.defaultHint = hint
+            renderer.updateQueryHint()
         }
-        if (state.hotKeywords.isNotEmpty()) {
-            renderer.updateHotUi(state.hotKeywords)
-            return
+    }
+
+    fun loadHot(force: Boolean = false) {
+        state.hot.load(fragment.viewLifecycleOwner.lifecycleScope, "", force, ::renderHot) {
+            BiliApi.searchHot(limit = 12)
         }
-        fragment.viewLifecycleOwner.lifecycleScope.launch {
-            runCatching {
-                val hot = BiliApi.searchHot(limit = 12)
-                state.hotKeywords = hot
-                renderer.updateHotUi(hot)
-            }.onFailure {
-                AppLog.w("Search", "load hot failed", it)
-            }
-        }
+    }
+
+    fun refreshDiscovery() {
+        loadHot(force = true)
+        scheduleMiddleList(state.query, force = true)
     }
 
     fun onKeyClicked(key: String) {
@@ -85,8 +136,7 @@ class SearchInteractor(
     }
 
     fun onKeywordClicked(keyword: String) {
-        setQuery(keyword)
-        performSearch()
+        performSearch(keyword)
     }
 
     fun onQueryTextChangedFromIme(text: String) {
@@ -108,55 +158,35 @@ class SearchInteractor(
         scheduleMiddleList(trimmed)
     }
 
-    fun scheduleMiddleList(term: String) {
-        suggestJob?.cancel()
-        if (term.isBlank()) {
-            state.suggestKeywords = emptyList()
-            renderer.updateMiddleUi(historyMatches(term), extra = state.suggestKeywords)
-            renderer.updateClearHistoryButton(term)
-            return
-        }
-        state.suggestKeywords = emptyList()
-        renderer.updateMiddleUi(historyMatches(term), extra = state.suggestKeywords)
+    fun scheduleMiddleList(term: String, force: Boolean = false) {
         renderer.updateClearHistoryButton(term)
-        suggestJob =
-            fragment.viewLifecycleOwner.lifecycleScope.launch {
-                delay(200)
-                runCatching { BiliApi.searchSuggest(term.lowercase()) }
-                    .onSuccess {
-                        state.suggestKeywords = it
-                        renderer.updateMiddleUi(historyMatches(term), extra = state.suggestKeywords)
-                    }
-                    .onFailure {
-                        AppLog.w("Search", "suggest failed term=${term.take(16)}", it)
-                        state.suggestKeywords = emptyList()
-                        renderer.updateMiddleUi(historyMatches(term), extra = state.suggestKeywords)
-                    }
-            }
+        state.suggestions.load(fragment.viewLifecycleOwner.lifecycleScope, term, force, ::renderSuggestions) {
+            BiliApi.searchSuggest(it.lowercase())
+        }
     }
 
-    fun performSearch() {
-        val keyword = effectiveKeyword().trim()
-        if (keyword.isBlank()) return
-
-        // Ensure query and UI reflect the actual keyword used.
-        setQuery(keyword)
+    fun performSearch(input: String = effectiveKeyword()) {
+        if (input.isBlank()) return
+        fragment.cancelLinkNavigation()
+        renderer.hideImeAndClearQueryFocusIfNeeded()
+        val keyword = when (val submission = state.submit(input)) {
+            is SearchInput.Media -> return fragment.openVideoLink(submission.target)
+            SearchInput.UnsupportedLink -> {
+                fragment.context?.let { AppToast.show(it, "暂不支持此链接，请检查地址或输入关键词") }
+                return
+            }
+            is SearchInput.Keyword -> submission.text
+        }
+        state.suggestions.cancel()
+        state.query = keyword
 
         BiliClient.prefs.addSearchHistory(keyword)
         reloadHistory()
-
-        renderer.hideImeAndClearQueryFocusIfNeeded()
+        renderer.updateQueryUi()
         renderer.showResults()
-        renderer.parkResultsFocusForDataSetReset()
-
-        // New keyword: drop per-tab "memory" so switching tabs will refresh on-demand.
-        state.clearAllTabMemories()
-        state.clearAllFocusedResultPositions()
-        state.clearPendingResultFocusRequests()
-        for (i in SearchTab.entries.indices) {
-            state.clearLoadedForTab(i)
-            state.pagingForTab(i).reset()
-            renderer.clearResultsForTab(i)
+        if (!state.resultPage(state.currentTabIndex).matches(keyForTab(state.currentTabIndex))) {
+            renderer.parkResultsFocusForDataSetReset()
+            clearPages(clearKeyword = false)
         }
 
         resetAndLoad()
@@ -167,7 +197,7 @@ class SearchInteractor(
         state.currentTabIndex = position
         if (!renderer.isResultsVisible()) return
         renderer.switchTab(position)
-        if (!state.hasMemoryForTab(position)) {
+        if (!state.resultPage(position).matches(keyForTab(position)) && !state.pagingForTab(position).snapshot().isLoading) {
             resetAndLoad()
         }
     }
@@ -175,7 +205,6 @@ class SearchInteractor(
     fun onTabReselected(position: Int) {
         state.currentTabIndex = position
         if (!renderer.isResultsVisible()) return
-        renderer.switchTab(position)
         resetAndLoad()
     }
 
@@ -183,18 +212,9 @@ class SearchInteractor(
         val context = fragment.context ?: return
         when (state.tabForIndex(state.currentTabIndex)) {
             SearchTab.Video -> {
-                val items = VideoOrder.entries
-                val labels = items.map { context.getString(it.labelRes) }
-                val checked = items.indexOf(state.currentVideoOrder).coerceAtLeast(0)
-                AppPopup.singleChoice(
-                    context = context,
-                    title = context.getString(R.string.search_sort_title),
-                    items = labels,
-                    checkedIndex = checked,
-                ) { which, _ ->
-                    val picked = items.getOrNull(which) ?: return@singleChoice
-                    if (picked != state.currentVideoOrder) {
-                        state.currentVideoOrder = picked
+                showVideoSearchFilters(context, state.committedQuery, state.videoPreset) { selected ->
+                    if (selected != state.videoPreset && fragment.view != null) {
+                        state.videoPreset = selected
                         renderer.updateSortUi()
                         resetAndLoad()
                     }
@@ -245,52 +265,55 @@ class SearchInteractor(
         }
     }
 
+    private fun keyForTab(index: Int) =
+        state.resultKey(index, BiliClient.profileKey(), BiliClient.prefs.privateViewing)
+
     fun resetAndLoad() {
-        if (!renderer.isResultsVisible()) return
+        if (!renderer.isResultsVisible() || state.committedQuery.isBlank()) return
         state.pendingFocusFirstResultCardAfterRefresh = true
         state.clearPendingResultFocusRequests()
-        renderer.parkResultsFocusForDataSetReset()
         val tabIndex = state.currentTabIndex
-
-        state.clearLoadedForTab(tabIndex)
-        state.clearFocusedResultPositionForTab(tabIndex)
-        renderer.clearResultsForTab(tabIndex)
-
-        state.pagingForTab(tabIndex).reset()
-        renderer.clearPendingFocusAfterLoadMore()
-
-        renderer.scrollResultsToTop()
-        val refreshToken = ++state.refreshUiToken
+        val keep = state.resultPage(tabIndex).beginRefresh(keyForTab(tabIndex))
+        pageJobs[tabIndex]?.cancel()
+        if (keep) {
+            renderer.restorePendingLoadFocus()
+        } else {
+            renderer.parkResultsFocusForDataSetReset()
+            renderer.clearPendingFocusAfterLoadMore()
+            state.clearLoadedForTab(tabIndex)
+            state.clearFocusedResultPositionForTab(tabIndex)
+            renderer.clearResultsForTab(tabIndex)
+            renderer.scrollResultsToTop()
+        }
         renderer.setRefreshing(true)
-        loadNextPage(isRefresh = true, refreshToken = refreshToken)
+        loadNextPage(isRefresh = true)
     }
 
-    fun loadNextPage(isRefresh: Boolean = false, refreshToken: Int = state.refreshUiToken) {
+    fun loadNextPage(isRefresh: Boolean = false) {
         if (!renderer.isResultsVisible()) return
 
-        val keyword = effectiveKeyword().trim()
-        if (keyword.isBlank()) {
-            if (isRefresh && state.refreshUiToken == refreshToken) renderer.setRefreshing(false)
-            return
-        }
-
         val tabIndexAtStart = state.currentTabIndex
-        val tabAtStart = state.tabForIndex(tabIndexAtStart)
-        val paging = state.pagingForTab(tabIndexAtStart)
+        val resultPage = state.resultPage(tabIndexAtStart)
+        val key = keyForTab(tabIndexAtStart)
+        val keyword = key.keyword
+        val tabAtStart = key.tab
+        val paging = resultPage.paging
 
         val startSnap = paging.snapshot()
-        if (startSnap.isLoading || startSnap.endReached) {
-            if (isRefresh && state.refreshUiToken == refreshToken) renderer.setRefreshing(false)
-            return
-        }
+        if (keyword.isBlank() || startSnap.isLoading || startSnap.endReached) return
+        if (!isRefresh && (resultPage.refreshing || !resultPage.matches(key))) return
 
         val startGen = startSnap.generation
         val startPage = startSnap.nextKey
+        val videoOrder = state.videoPreset.order.apiValue
+        val videoFilters = if (isRefresh && tabAtStart == SearchTab.Video) state.videoPreset.snapshot() else state.videoFilters
+        val liveOrder = state.currentLiveOrder.apiValue
+        val userOrder = state.currentUserOrder.apiValue
 
         val startAt = SystemClock.uptimeMillis()
-        AppLog.d("Search", "load start tab=${tabAtStart.name} keyword=${keyword.take(12)} page=$startPage t=$startAt")
+        AppLog.d("Search", "load start tab=${tabAtStart.name} keywordLength=${keyword.length} page=$startPage t=$startAt")
 
-        fragment.viewLifecycleOwner.lifecycleScope.launch {
+        pageJobs[tabIndexAtStart] = fragment.viewLifecycleOwner.lifecycleScope.launch {
             try {
                 when (tabAtStart) {
                     SearchTab.Video -> {
@@ -298,16 +321,13 @@ class SearchInteractor(
                             paging = paging,
                             isRefresh = isRefresh,
                             tabIndexAtStart = tabIndexAtStart,
-                            tabAtStart = tabAtStart,
                             fetch = { page ->
-                                BiliApi.searchVideo(keyword = keyword, page = page, order = state.currentVideoOrder.apiValue)
+                                BiliApi.searchVideo(keyword = keyword, page = page, order = videoOrder, filters = videoFilters)
                             },
                             idOf = { it.bvid },
                             loaded = state.loadedBvids,
-                            endReachedOf = { page, res, filtered ->
-                                filtered.isEmpty() || (res.pages > 0 && page >= res.pages)
-                            },
                             apply = { items, appliedRefresh ->
+                                if (appliedRefresh) state.videoFilters = videoFilters
                                 if (appliedRefresh) renderer.videoAdapter.submit(items) else renderer.videoAdapter.append(items)
                             },
                         )
@@ -318,17 +338,13 @@ class SearchInteractor(
                             paging = paging,
                             isRefresh = isRefresh,
                             tabIndexAtStart = tabIndexAtStart,
-                            tabAtStart = tabAtStart,
                             fetch = { page ->
                                 BiliApi.searchMediaBangumi(keyword = keyword, page = page, order = "totalrank")
                             },
                             idOf = { it.seasonId },
                             loaded = state.loadedBangumiSeasonIds,
-                            endReachedOf = { page, res, filtered ->
-                                filtered.isEmpty() || (res.pages > 0 && page >= res.pages)
-                            },
                             apply = { items, appliedRefresh ->
-                                if (appliedRefresh) renderer.mediaAdapter.submit(items) else renderer.mediaAdapter.append(items)
+                                if (appliedRefresh) renderer.bangumiAdapter.submit(items) else renderer.bangumiAdapter.append(items)
                             },
                         )
                     }
@@ -338,15 +354,11 @@ class SearchInteractor(
                             paging = paging,
                             isRefresh = isRefresh,
                             tabIndexAtStart = tabIndexAtStart,
-                            tabAtStart = tabAtStart,
                             fetch = { page ->
                                 BiliApi.searchMediaFt(keyword = keyword, page = page, order = "totalrank")
                             },
                             idOf = { it.seasonId },
                             loaded = state.loadedMediaSeasonIds,
-                            endReachedOf = { page, res, filtered ->
-                                filtered.isEmpty() || (res.pages > 0 && page >= res.pages)
-                            },
                             apply = { items, appliedRefresh ->
                                 if (appliedRefresh) renderer.mediaAdapter.submit(items) else renderer.mediaAdapter.append(items)
                             },
@@ -358,15 +370,11 @@ class SearchInteractor(
                             paging = paging,
                             isRefresh = isRefresh,
                             tabIndexAtStart = tabIndexAtStart,
-                            tabAtStart = tabAtStart,
                             fetch = { page ->
-                                BiliApi.searchLiveRoom(keyword = keyword, page = page, order = state.currentLiveOrder.apiValue)
+                                BiliApi.searchLiveRoom(keyword = keyword, page = page, order = liveOrder)
                             },
                             idOf = { it.roomId },
                             loaded = state.loadedRoomIds,
-                            endReachedOf = { page, res, filtered ->
-                                filtered.isEmpty() || (res.pages > 0 && page >= res.pages)
-                            },
                             apply = { items, appliedRefresh ->
                                 if (appliedRefresh) renderer.liveAdapter.submit(items) else renderer.liveAdapter.append(items)
                             },
@@ -378,15 +386,11 @@ class SearchInteractor(
                             paging = paging,
                             isRefresh = isRefresh,
                             tabIndexAtStart = tabIndexAtStart,
-                            tabAtStart = tabAtStart,
                             fetch = { page ->
-                                BiliApi.searchUser(keyword = keyword, page = page, order = state.currentUserOrder.apiValue)
+                                BiliApi.searchUser(keyword = keyword, page = page, order = userOrder)
                             },
                             idOf = { it.mid },
                             loaded = state.loadedMids,
-                            endReachedOf = { page, res, filtered ->
-                                filtered.isEmpty() || (res.pages > 0 && page >= res.pages)
-                            },
                             apply = { items, appliedRefresh ->
                                 if (appliedRefresh) renderer.userAdapter.submit(items) else renderer.userAdapter.append(items)
                             },
@@ -395,12 +399,21 @@ class SearchInteractor(
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("Search", "load failed tab=${tabAtStart.name} page=$startPage", t)
-                fragment.context?.let { AppToast.show(it, fragment.getString(R.string.error_search_retry)) }
+                if (paging.snapshot().generation != startGen || keyForTab(tabIndexAtStart) != key) return@launch
+                AppLog.e("Search", "load failed tab=${tabAtStart.name} page=$startPage error=${t.javaClass.simpleName}")
+                if (isRefresh) resultPage.abort(startGen, failed = true)
+                if (state.currentTabIndex == tabIndexAtStart && fragment.view != null && renderer.isResultsVisible()) {
+                    if (isRefresh) renderer.setRefreshing(false)
+                    renderer.onLoadFailed(isRefresh)
+                    if (!isRefresh && fragment.isResumed && !fragment.isHidden) {
+                        fragment.context?.let { AppToast.show(it, "加载失败，在列表底部向下重试") }
+                    }
+                }
             } finally {
-                val stillSameRefresh = isRefresh && state.refreshUiToken == refreshToken
-                val stillSameGen = paging.snapshot().generation == startGen
-                if (stillSameRefresh && stillSameGen) renderer.setRefreshing(false)
+                if (isRefresh && paging.snapshot().generation == startGen) {
+                    resultPage.abort(startGen, failed = false)
+                    if (state.currentTabIndex == tabIndexAtStart && fragment.view != null) renderer.setRefreshing(false)
+                }
             }
         }
     }
@@ -409,58 +422,43 @@ class SearchInteractor(
         paging: PagedGridStateMachine<Int>,
         isRefresh: Boolean,
         tabIndexAtStart: Int,
-        tabAtStart: SearchTab,
         fetch: suspend (page: Int) -> BiliApi.PagedResult<Item>,
         idOf: (Item) -> Id,
         loaded: MutableSet<Id>,
-        endReachedOf: (page: Int, res: BiliApi.PagedResult<Item>, filtered: List<Item>) -> Boolean,
         apply: (items: List<Item>, isRefresh: Boolean) -> Unit,
     ) {
-        var latestFetched: BiliApi.PagedResult<Item>? = null
-        val result =
-            paging.loadNextPage(
-                isRefresh = isRefresh,
-                fetch = { page ->
-                    fetch(page).also { latestFetched = it }
-                },
-                reduce = { page, res ->
-                    val list = res.items
-                    if (list.isEmpty()) {
-                        PagedGridStateMachine.Update(
-                            items = emptyList<Item>(),
-                            nextKey = page,
-                            endReached = true,
-                        )
-                    } else {
-                        val seen = HashSet<Id>(list.size)
-                        val filtered =
-                            list.filter { item ->
-                                val id = idOf(item)
-                                if (loaded.contains(id)) return@filter false
-                                seen.add(id)
-                            }
-                        PagedGridStateMachine.Update(
-                            items = filtered,
-                            nextKey = page + 1,
-                            endReached = endReachedOf(page, res, filtered),
-                        )
+        val generation = paging.snapshot().generation
+        val key = keyForTab(tabIndexAtStart)
+        val result = paging.loadNextPage(
+            isRefresh = isRefresh,
+            fetch = { page ->
+                val known = if (isRefresh) emptySet() else loaded
+                fetchDistinctSearchPage(page, known, idOf) { next ->
+                    val batch = fetch(next)
+                    currentCoroutineContext().ensureActive()
+                    if (key != keyForTab(tabIndexAtStart) || paging.snapshot().generation != generation) {
+                        throw CancellationException("Search context changed")
                     }
-                },
-            )
-
+                    batch
+                }
+            },
+            reduce = { _, update -> update },
+        )
         val applied = result.appliedOrNull() ?: return
-        latestFetched ?: return
-
-        // If the user has switched tabs and started a new refresh, avoid applying side effects.
-        if (state.currentTabIndex != tabIndexAtStart || state.tabForIndex(state.currentTabIndex) != tabAtStart) return
-        if (!renderer.isResultsVisible()) return
-
-        val items = applied.items
-        items.forEach { loaded.add(idOf(it)) }
-
-        apply(items, applied.isRefresh)
-        renderer.onResultsApplied(isRefresh = applied.isRefresh)
-        state.markMemoryForTab(tabIndexAtStart)
+        if (!state.resultPage(tabIndexAtStart).commit(key, generation)) return
+        // A committed page always belongs to its own adapter, even if another tab is now visible.
+        if (applied.isRefresh) {
+            loaded.clear()
+            state.clearFocusedResultPositionForTab(tabIndexAtStart)
+            if (state.currentTabIndex == tabIndexAtStart && renderer.isResultsVisible()) {
+                renderer.parkResultsFocusForDataSetReset()
+            }
+        }
+        applied.items.forEach { loaded.add(idOf(it)) }
+        apply(applied.items, applied.isRefresh)
+        if (state.currentTabIndex == tabIndexAtStart && renderer.isResultsVisible()) {
+            renderer.onResultsApplied(isRefresh = applied.isRefresh)
+        }
     }
 
     private fun effectiveKeyword(): String {

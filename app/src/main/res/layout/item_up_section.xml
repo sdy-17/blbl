@@ -13,8 +13,30 @@
         android:maxLines="1"
         android:textColor="?attr/colorOnSurface"
         android:textSize="22sp"
-        app:layout_constraintEnd_toEndOf="parent"
+        android:minHeight="44dp"
+        android:gravity="center_vertical"
+        android:layout_marginEnd="8dp"
+        app:layout_constraintEnd_toStartOf="@id/section_more"
         app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <TextView
+        android:id="@+id/section_more"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:minHeight="44dp"
+        android:gravity="center"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:focusable="true"
+        android:clickable="true"
+        android:textColor="?attr/blblOnPageBackdrop"
+        android:background="?attr/blblFocusBgRound"
+        android:textSize="15sp"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
     <androidx.recyclerview.widget.RecyclerView

@@ -5,7 +5,10 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.constraintlayout.widget.ConstraintSet
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.Player
 import blbl.cat3399.R
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
@@ -33,16 +36,22 @@ internal fun PlayerActivity.seekRelative(deltaMs: Long, danmakuImmediate: Boolea
     val exo = player ?: return
     val duration = exo.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
     val next = (exo.currentPosition + deltaMs).coerceIn(0L, duration)
-    exo.seekTo(next)
+    commitUserSeek(exo, next)
     requestDanmakuSegmentsForPosition(next, immediate = danmakuImmediate)
 }
 
 internal fun PlayerActivity.startProgressLoop() {
     progressJob?.cancel()
     progressJob = lifecycleScope.launch {
-        while (isActive) {
-            updateProgressUi()
-            delay(250)
+        repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val interval = advancePlaybackLoop()
+                updateProgressUi()
+                val engine = player
+                val paused = engine?.playbackState == Player.STATE_READY && !engine.playWhenReady &&
+                    !scrubbing && holdSeekJob == null && holdScrubPreviewPosMs == null && keySeekPreviewPosMs == null
+                progressTicker.waitForNextTick(interval, paused)
+            }
         }
     }
 }
@@ -144,7 +153,7 @@ internal fun PlayerActivity.showSeekOsd(posMs: Long, durationMs: Long, bufferedP
 
     if (osdMode == PlayerActivity.OsdMode.Full) {
         // Full OSD: update the real SeekBar + time (useful for hold-scrub preview).
-        binding.tvTime.text = "${formatHms(pos)} / ${formatHms(duration)}"
+        binding.tvTime.text = timeline.timeText(pos, duration)
         val enabled = duration > 0L
         binding.seekProgress.isEnabled = enabled
         if (enabled) {
@@ -165,7 +174,7 @@ internal fun PlayerActivity.showSeekOsd(posMs: Long, durationMs: Long, bufferedP
         return
     }
 
-    binding.tvSeekOsdTime.text = "${formatHms(pos)} / ${formatHms(duration)}"
+    binding.tvSeekOsdTime.text = timeline.timeText(pos, duration)
 
     val enabled = duration > 0L
     binding.progressSeekOsd.isEnabled = enabled
@@ -309,7 +318,7 @@ private fun PlayerActivity.commitDeferredKeySeekPreview() {
 
     val engine = player
     if (pendingSeekTo != null && engine != null) {
-        engine.seekTo(pendingSeekTo)
+        commitUserSeek(engine, pendingSeekTo)
         requestDanmakuSegmentsForPosition(pendingSeekTo, immediate = true)
         requestReportProgressOnce(reason = "user_seek_end")
         val duration = engine.duration.takeIf { it > 0 } ?: currentViewDurationMs ?: 0L
@@ -336,7 +345,7 @@ internal fun PlayerActivity.hasControlsFocus(): Boolean =
     binding.topBar.hasFocus() ||
         binding.cardUpQuick.hasFocus() ||
         binding.bottomBar.hasFocus() ||
-        binding.sponsorSubmitPanel.hasFocus() ||
+        sponsorSubmitBinding?.root?.hasFocus() == true ||
         binding.playerInfoPanel.hasFocus() ||
         binding.settingsPanel.hasFocus() ||
         binding.commentsPanel.hasFocus()
@@ -456,6 +465,14 @@ internal fun PlayerActivity.clearKeySeekPending() {
     keySeekHoldDetectJob = null
     keySeekPendingKeyCode = 0
     keySeekPendingDirection = 0
+}
+
+/** A timeout or key-up from the old gesture must never resume a paused or replaced source. */
+internal fun PlayerActivity.cancelHeldPlaybackInput() {
+    clearKeySeekPending()
+    holdPrevPlayWhenReady = false
+    if (holdSeekJob != null) stopHoldSeek(cancelled = true)
+    touchController?.cancelBoostForPause()
 }
 
 internal fun PlayerActivity.beginKeySeekPending(keyCode: Int, direction: Int, showControls: Boolean) {
@@ -659,7 +676,7 @@ internal fun PlayerActivity.startHoldScrubSeek(engine: BlblPlayerEngine, directi
         }
 }
 
-internal fun PlayerActivity.stopHoldSeek() {
+internal fun PlayerActivity.stopHoldSeek(cancelled: Boolean = false) {
     val engine = player
     val scrubTarget = holdScrubPreviewPosMs
     holdScrubPreviewPosMs = null
@@ -672,17 +689,19 @@ internal fun PlayerActivity.stopHoldSeek() {
     holdSeekJob = null
     if (engine != null) {
         engine.setPlaybackSpeed(holdPrevSpeed)
-        if (scrubTarget != null) {
-            engine.seekTo(scrubTarget)
+        if (scrubTarget != null && !cancelled) {
+            commitUserSeek(engine, scrubTarget)
             val duration = engine.duration.takeIf { it > 0 } ?: currentViewDurationMs ?: 0L
             if (duration > 0L) {
                 showSeekOsd(posMs = scrubTarget, durationMs = duration, bufferedPosMs = engine.bufferedPosition)
                 scheduleHideVideoShotPreviewAfterSeek()
             }
         }
-        engine.playWhenReady = holdPrevPlayWhenReady
-        val pos = (scrubTarget ?: engine.currentPosition).coerceAtLeast(0L)
-        requestDanmakuSegmentsForPosition(pos, immediate = true)
+        if (!cancelled) {
+            engine.playWhenReady = holdPrevPlayWhenReady
+            val pos = (scrubTarget ?: engine.currentPosition).coerceAtLeast(0L)
+            requestDanmakuSegmentsForPosition(pos, immediate = true)
+        }
     }
     scheduleHideSeekHint()
 }
@@ -815,6 +834,11 @@ internal fun PlayerActivity.isInteractionKey(keyCode: Int): Boolean {
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
         KeyEvent.KEYCODE_MEDIA_PLAY,
         KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_CHANNEL_UP,
+        KeyEvent.KEYCODE_CHANNEL_DOWN,
+        KeyEvent.KEYCODE_CAPTIONS,
         KeyEvent.KEYCODE_MEDIA_REWIND,
         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
         KeyEvent.KEYCODE_MENU,
@@ -827,9 +851,28 @@ internal fun PlayerActivity.isInteractionKey(keyCode: Int): Boolean {
     }
 }
 
-internal fun PlayerActivity.updatePlayPauseIcon(isPlaying: Boolean) {
+internal fun showsPauseAction(pendingPlay: Boolean?, playWhenReady: Boolean, state: Int, reloading: Boolean = false): Boolean =
+    pendingPlay ?: (playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING ||
+        (state == Player.STATE_IDLE && reloading)))
+
+internal fun shouldToggleMediaPlayback(keyCode: Int, repeats: Int, pauseAction: Boolean): Boolean =
+    repeats == 0 && when (keyCode) {
+        KeyEvent.KEYCODE_MEDIA_PLAY -> !pauseAction
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> pauseAction
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> true
+        else -> false
+    }
+
+internal fun PlayerActivity.showsPauseAction(engine: BlblPlayerEngine): Boolean =
+    showsPauseAction(pendingPlayWhenReady, engine.playWhenReady, engine.playbackState, streamReload.isRunning)
+
+internal fun PlayerActivity.updatePlayPauseIcon() {
+    val pause = showsPauseAction(player ?: return)
+    if (pauseIconShown == pause) return
+    pauseIconShown = pause
+    binding.playerView.keepScreenOn = pause
     binding.btnPlayPause.setImageResource(
-        if (isPlaying) blbl.cat3399.R.drawable.ic_player_pause else blbl.cat3399.R.drawable.ic_player_play,
+        if (pause) blbl.cat3399.R.drawable.ic_player_pause else blbl.cat3399.R.drawable.ic_player_play,
     )
 }
 
@@ -870,6 +913,13 @@ internal fun PlayerActivity.updateVideoShotPreview(
                 shot.getSpriteFrame((positionMs / 1000).toInt(), cache)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                if (currentVideoShot !== shot || videoShotPreviewRequestId != requestId) return@launch
+                if (t is java.io.IOException) {
+                    // A failed sheet should not disable previews for the rest of the video.
+                    previewView.spriteFrame = null
+                    previewView.visibility = View.INVISIBLE
+                    return@launch
+                }
                 disableVideoShotPreviewForCurrentVideo(reason = "decode", throwable = t)
                 return@launch
             }

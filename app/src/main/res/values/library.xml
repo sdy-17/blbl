@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_search">搜索</string>
+    <string name="library_query">搜索 · %1$s</string>
+    <string name="library_query_limit">搜索词最多 80 个字符</string>
+    <string name="library_clear">清空</string>
+    <string name="library_search_favorites">在此收藏夹搜索</string>
+    <string name="library_search_later">搜索稍后再看</string>
+    <string name="library_query_hint">输入视频标题</string>
+    <string name="library_local_hint">标题、UP 主或 AV/BV 号，空格分隔多个词</string>
+    <string name="library_empty_reset">没有符合条件的视频，按确认清空筛选</string>
+    <string name="library_empty_favorites">收藏夹里还没有视频，按确认刷新</string>
+    <string name="library_failed">加载失败，按确认重试</string>
+    <string name="library_refresh_failed">刷新失败，已保留原列表，按确认重试</string>
+    <string name="library_order">排序 · %1$s  ▾</string>
+    <string name="library_choose_order">收藏夹排序</string>
+    <string name="watch_plan">按空闲时间选片</string>
+    <string name="watch_plan_duration">总计 %1$s · %2$d 分钟内</string>
+    <string name="watch_plan_minutes">%1$d 分钟</string>
+    <string name="watch_plan_dialog">用当前倍速选一组看得完的视频</string>
+    <string name="watch_plan_off">不限制总时长</string>
+    <string name="watch_library_empty">稍后再看暂无视频，按确认刷新</string>
+    <string name="continue_library_empty">暂时没有未看完的视频，按确认刷新</string>
+    <string name="library_more_result">这一页暂无可播放内容，继续加载</string>
+    <string name="history_filter_all">全部</string>
+    <string name="history_filter_video">视频</string>
+    <string name="history_filter_live">直播</string>
+    <string name="history_empty">暂无观看记录，按确认刷新</string>
+    <string name="history_sign_in">登录后查看历史记录，按确认登录</string>
+    <string name="history_loaded">已加载 %1$d 条</string>
+    <string name="history_remove_confirm">删除这条观看记录？</string>
+    <string name="favorite_remove_confirm">从这个收藏夹移除？</string>
+    <string name="watch_later_remove_confirm">从稍后再看移除？</string>
+    <string name="library_remove">移除</string>
+    <string name="library_profile_changed">当前账号已切换，请返回重新打开</string>
+    <string name="player_online_count">%1$s 人正在观看</string>
+</resources>

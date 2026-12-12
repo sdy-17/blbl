@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/BlblCustomFocus"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="#000000"
-    android:defaultFocusHighlightEnabled="false">
+    android:layout_height="match_parent">
 
     <androidx.media3.ui.PlayerView
         android:id="@+id/player_view"
@@ -75,8 +74,10 @@
         android:gravity="center_horizontal"
         android:importantForAccessibility="no"
         android:orientation="vertical"
-        android:paddingHorizontal="@dimen/player_buffering_padding_h"
-        android:paddingVertical="@dimen/player_buffering_padding_v"
+        android:paddingStart="@dimen/player_buffering_padding_h"
+        android:paddingEnd="@dimen/player_buffering_padding_h"
+        android:paddingTop="@dimen/player_buffering_padding_v"
+        android:paddingBottom="@dimen/player_buffering_padding_v"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="@id/player_view"
         app:layout_constraintEnd_toEndOf="@id/player_view"
@@ -109,8 +110,10 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_player_top_scrim"
-        android:paddingHorizontal="@dimen/player_top_bar_padding_h"
-        android:paddingVertical="@dimen/player_top_bar_padding_v"
+        android:paddingStart="@dimen/player_top_bar_padding_h"
+        android:paddingEnd="@dimen/player_top_bar_padding_h"
+        android:paddingTop="@dimen/player_top_bar_padding_v"
+        android:paddingBottom="@dimen/player_top_bar_padding_v"
         android:visibility="invisible"
         app:layout_constraintEnd_toEndOf="@id/player_view"
         app:layout_constraintStart_toStartOf="@id/player_view"
@@ -120,6 +123,7 @@
             android:id="@+id/btn_back"
             android:layout_width="@dimen/player_top_button_size"
             android:layout_height="@dimen/player_top_button_size"
+            android:contentDescription="@string/action_back"
             android:background="?attr/blblFocusBgRound"
             android:focusable="false"
             android:focusableInTouchMode="false"
@@ -176,7 +180,7 @@
                         android:id="@+id/iv_online_icon"
                         android:layout_width="@dimen/video_card_stat_icon_size"
                         android:layout_height="@dimen/video_card_stat_icon_size"
-                        android:contentDescription="@string/app_name"
+                        android:contentDescription="@null"
                         android:src="@drawable/ic_player_watching"
                         app:tint="?android:attr/textColorSecondary" />
 
@@ -187,7 +191,7 @@
                         android:layout_marginStart="4dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="-人正在观看"
+                        android:text="@string/player_online_placeholder"
                         android:textColor="?android:attr/textColorSecondary"
                         android:textSize="@dimen/player_online_text_size" />
                 </LinearLayout>
@@ -204,7 +208,7 @@
                         android:id="@+id/iv_view_icon"
                         android:layout_width="@dimen/video_card_stat_icon_size"
                         android:layout_height="@dimen/video_card_stat_icon_size"
-                        android:contentDescription="@string/app_name"
+                        android:contentDescription="@string/stat_views"
                         android:src="@drawable/ic_stat_play"
                         app:tint="?android:attr/textColorSecondary" />
 
@@ -215,7 +219,7 @@
                         android:layout_marginStart="4dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="-"
+                        android:text="@string/stat_placeholder"
                         android:textColor="?android:attr/textColorSecondary"
                         android:textSize="@dimen/player_online_text_size" />
                 </LinearLayout>
@@ -255,6 +259,7 @@
             android:id="@+id/btn_settings"
             android:layout_width="@dimen/player_top_button_size"
             android:layout_height="@dimen/player_top_button_size"
+            android:contentDescription="@string/player_btn_settings"
             android:background="?attr/blblFocusBgRound"
             android:focusable="true"
             android:padding="@dimen/player_top_button_padding"
@@ -364,11 +369,14 @@
             android:id="@+id/seek_progress"
             android:layout_width="0dp"
             android:layout_height="@dimen/player_seekbar_touch_height"
+            android:contentDescription="@string/player_seek_progress"
             android:background="?attr/blblFocusBgRound"
-            android:layout_marginHorizontal="0dp"
+            android:layout_marginStart="0dp"
+            android:layout_marginEnd="0dp"
             android:layout_marginBottom="@dimen/player_seekbar_margin_bottom"
             android:nextFocusUp="@id/btn_up_quick_profile"
-            android:paddingHorizontal="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
             android:progressDrawable="@drawable/seekbar_player_progress"
             android:splitTrack="false"
             android:thumb="@drawable/seekbar_player_thumb"
@@ -384,7 +392,8 @@
             android:layout_marginEnd="@dimen/player_controls_row_margin_end"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toStartOf="@id/tv_time"
             app:layout_constraintStart_toStartOf="parent"
@@ -396,7 +405,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_btn_previous"
                 android:focusable="true"
                 android:padding="?attr/playerOsdPadTransport"
                 android:scaleType="fitCenter"
@@ -410,7 +419,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_btn_play_pause"
             android:focusable="true"
             android:padding="?attr/playerOsdPadTransport"
             android:scaleType="fitCenter"
@@ -423,7 +432,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_btn_next"
             android:focusable="true"
             android:padding="?attr/playerOsdPadTransport"
             android:scaleType="fitCenter"
@@ -449,7 +458,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_btn_toggle_danmaku"
                 android:focusable="true"
                 android:padding="?attr/playerOsdPadNormal"
                 android:scaleType="fitCenter"
@@ -475,7 +484,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_up_quick_open_profile"
                 android:focusable="true"
             android:padding="?attr/playerOsdPadNormal"
             android:scaleType="fitCenter"
@@ -488,7 +497,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/action_like"
                 android:focusable="true"
             android:padding="?attr/playerOsdPadSmall"
             android:scaleType="fitCenter"
@@ -502,7 +511,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/action_coin"
                 android:focusable="true"
             android:padding="?attr/playerOsdPadSmall"
             android:scaleType="fitCenter"
@@ -516,7 +525,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/my_tab_fav"
                 android:focusable="true"
             android:padding="?attr/playerOsdPadSmall"
             android:scaleType="fitCenter"
@@ -571,7 +580,7 @@
                 android:layout_height="?attr/playerOsdButtonTargetSize"
                 android:layout_marginEnd="?attr/playerOsdGap"
                 android:background="?attr/blblFocusBgRound"
-                android:contentDescription="@string/app_name"
+                android:contentDescription="@string/player_btn_settings"
                 android:focusable="true"
             android:padding="?attr/playerOsdPadSmall"
             android:scaleType="fitCenter"
@@ -689,7 +698,6 @@
         android:layout_height="wrap_content"
         android:layout_marginBottom="@dimen/player_videoshot_preview_margin_bottom"
         android:background="@drawable/bg_rounded_preview"
-        android:clipToOutline="true"
         android:elevation="@dimen/player_videoshot_preview_elevation"
         android:visibility="gone"
         app:layout_constraintBottom_toTopOf="@id/barrier_player_bottom_overlay_top"
@@ -729,8 +737,10 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:maxWidth="@dimen/player_seek_hint_max_width"
-        android:paddingHorizontal="@dimen/player_seek_hint_padding_h"
-        android:paddingVertical="@dimen/player_seek_hint_padding_v"
+        android:paddingStart="@dimen/player_seek_hint_padding_h"
+        android:paddingEnd="@dimen/player_seek_hint_padding_h"
+        android:paddingTop="@dimen/player_seek_hint_padding_v"
+        android:paddingBottom="@dimen/player_seek_hint_padding_v"
         android:textColor="?attr/colorOnSurface"
         android:textSize="@dimen/player_seek_hint_text_size"
         android:visibility="gone"
@@ -741,8 +751,6 @@
         android:id="@+id/recommend_scrim"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:background="@android:color/transparent"
-        android:clickable="true"
         android:focusable="false"
         android:importantForAccessibility="no"
         android:visibility="gone"
@@ -781,8 +789,10 @@
             android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="2dp"
-            android:paddingVertical="2dp"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent">
 
@@ -795,8 +805,10 @@
                 android:focusable="true"
                 android:nextFocusLeft="@id/tab_page_list"
                 android:nextFocusRight="@id/tab_parts_list"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
                 android:stateListAnimator="@animator/blbl_focus_scale"
                 android:text="@string/player_list_tab_page"
                 android:textColor="@color/player_list_tab_text"
@@ -812,8 +824,10 @@
                 android:focusable="true"
                 android:nextFocusLeft="@id/tab_page_list"
                 android:nextFocusRight="@id/tab_recommend_list"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
                 android:stateListAnimator="@animator/blbl_focus_scale"
                 android:text="@string/player_list_tab_parts"
                 android:textColor="@color/player_list_tab_text"
@@ -829,8 +843,10 @@
                 android:focusable="true"
                 android:nextFocusLeft="@id/tab_parts_list"
                 android:nextFocusRight="@id/tab_recommend_list"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
                 android:stateListAnimator="@animator/blbl_focus_scale"
                 android:text="@string/player_list_tab_recommend"
                 android:textColor="@color/player_list_tab_text"
@@ -844,7 +860,8 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
-            android:paddingVertical="6dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
             android:gravity="end|center_vertical"
             android:shadowColor="#E6000000"
             android:shadowRadius="3"
@@ -915,7 +932,6 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:background="#99000000"
-        android:clickable="true"
         android:focusable="false"
         android:importantForAccessibility="no"
         android:visibility="gone"
@@ -931,126 +947,20 @@
         android:orientation="horizontal"
         app:layout_constraintGuide_percent="0.38" />
 
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/sponsor_submit_panel"
+    <ViewStub
+        android:id="@+id/sponsor_submit_stub"
+        android:inflatedId="@id/sponsor_submit_panel"
+        android:layout="@layout/view_player_sponsor_submit_panel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="24dp"
         android:layout_marginEnd="24dp"
         android:layout_marginBottom="4dp"
-        android:clickable="true"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:visibility="gone"
-        app:cardBackgroundColor="#F20F0F0F"
-        app:cardCornerRadius="16dp"
-        app:cardElevation="10dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="@id/guideline_sponsor_submit_top"
-        app:layout_constraintVertical_bias="0.25"
-        app:strokeWidth="0dp">
-
-        <androidx.constraintlayout.widget.ConstraintLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingStart="10dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="8dp">
-
-            <blbl.cat3399.feature.player.SponsorSubmitThumbnailStripView
-                android:id="@+id/sponsor_submit_thumbnails"
-                android:layout_width="0dp"
-                android:layout_height="@dimen/player_sponsor_submit_thumb_height"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent" />
-
-            <TextView
-                android:id="@+id/tv_sponsor_submit_status"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="16dp"
-                android:ellipsize="end"
-                android:gravity="end"
-                android:maxLines="1"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="16sp"
-                app:layout_constraintBottom_toBottomOf="@id/sponsor_submit_button_row"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toEndOf="@id/sponsor_submit_button_row"
-                app:layout_constraintTop_toTopOf="@id/sponsor_submit_button_row" />
-
-            <blbl.cat3399.feature.player.SponsorSubmitTimelineView
-                android:id="@+id/sponsor_submit_timeline"
-                android:layout_width="0dp"
-                android:layout_height="@dimen/player_sponsor_submit_timeline_height"
-                android:focusable="true"
-                android:focusableInTouchMode="false"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toBottomOf="@id/sponsor_submit_thumbnails" />
-
-            <LinearLayout
-                android:id="@+id/sponsor_submit_button_row"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center"
-                android:orientation="horizontal"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toBottomOf="@id/sponsor_submit_timeline">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_sponsor_submit_upload"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/player_sponsor_submit_button_height"
-                    android:focusable="true"
-                    android:minWidth="@dimen/player_sponsor_submit_button_min_width"
-                    android:stateListAnimator="@animator/blbl_focus_scale"
-                    android:text="@string/player_sponsor_submit_upload"
-                    android:textAllCaps="false"
-                    android:textSize="17sp"
-                    app:cornerRadius="12dp"
-                    app:strokeColor="?attr/blblFocusStrokeColor"
-                    app:strokeWidth="2dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_sponsor_submit_delete"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/player_sponsor_submit_button_height"
-                    android:layout_marginStart="12dp"
-                    android:focusable="true"
-                    android:minWidth="@dimen/player_sponsor_submit_button_min_width"
-                    android:stateListAnimator="@animator/blbl_focus_scale"
-                    android:text="@string/player_sponsor_submit_delete"
-                    android:textAllCaps="false"
-                    android:textSize="17sp"
-                    app:cornerRadius="12dp"
-                    app:strokeColor="?attr/blblFocusStrokeColor"
-                    app:strokeWidth="2dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_sponsor_submit_close"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/player_sponsor_submit_button_height"
-                    android:layout_marginStart="12dp"
-                    android:focusable="true"
-                    android:minWidth="@dimen/player_sponsor_submit_button_min_width"
-                    android:stateListAnimator="@animator/blbl_focus_scale"
-                    android:text="@string/player_sponsor_submit_close"
-                    android:textAllCaps="false"
-                    android:textSize="17sp"
-                    app:cornerRadius="12dp"
-                    app:strokeColor="?attr/blblFocusStrokeColor"
-                    app:strokeWidth="2dp" />
-            </LinearLayout>
-        </androidx.constraintlayout.widget.ConstraintLayout>
-    </com.google.android.material.card.MaterialCardView>
+        app:layout_constraintVertical_bias="0.25" />
 
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/player_info_panel"
@@ -1235,14 +1145,16 @@
                             android:background="?attr/blblFocusBgRound"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:paddingHorizontal="@dimen/player_info_action_padding_h"
-                            android:paddingVertical="@dimen/player_info_action_padding_v">
+                            android:paddingStart="@dimen/player_info_action_padding_h"
+                            android:paddingEnd="@dimen/player_info_action_padding_h"
+                            android:paddingTop="@dimen/player_info_action_padding_v"
+                            android:paddingBottom="@dimen/player_info_action_padding_v">
 
                             <ImageView
                                 android:id="@+id/iv_player_info_like"
                                 android:layout_width="@dimen/player_info_action_icon_size"
                                 android:layout_height="@dimen/player_info_action_icon_size"
-                                android:contentDescription="@string/app_name"
+                                android:contentDescription="@string/action_like"
                                 android:src="@drawable/ic_action_like"
                                 app:tint="@color/player_button_tint" />
 
@@ -1264,14 +1176,16 @@
                             android:background="?attr/blblFocusBgRound"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:paddingHorizontal="@dimen/player_info_action_padding_h"
-                            android:paddingVertical="@dimen/player_info_action_padding_v">
+                            android:paddingStart="@dimen/player_info_action_padding_h"
+                            android:paddingEnd="@dimen/player_info_action_padding_h"
+                            android:paddingTop="@dimen/player_info_action_padding_v"
+                            android:paddingBottom="@dimen/player_info_action_padding_v">
 
                             <ImageView
                                 android:id="@+id/iv_player_info_coin"
                                 android:layout_width="@dimen/player_info_action_icon_size"
                                 android:layout_height="@dimen/player_info_action_icon_size"
-                                android:contentDescription="@string/app_name"
+                                android:contentDescription="@string/action_coin"
                                 android:src="@drawable/ic_action_coin"
                                 app:tint="@color/player_button_tint" />
 
@@ -1293,14 +1207,16 @@
                             android:background="?attr/blblFocusBgRound"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:paddingHorizontal="@dimen/player_info_action_padding_h"
-                            android:paddingVertical="@dimen/player_info_action_padding_v">
+                            android:paddingStart="@dimen/player_info_action_padding_h"
+                            android:paddingEnd="@dimen/player_info_action_padding_h"
+                            android:paddingTop="@dimen/player_info_action_padding_v"
+                            android:paddingBottom="@dimen/player_info_action_padding_v">
 
                             <ImageView
                                 android:id="@+id/iv_player_info_fav"
                                 android:layout_width="@dimen/player_info_action_icon_size"
                                 android:layout_height="@dimen/player_info_action_icon_size"
-                                android:contentDescription="@string/app_name"
+                                android:contentDescription="@string/my_tab_fav"
                                 android:src="@drawable/ic_action_fav"
                                 app:tint="@color/player_button_tint" />
 
@@ -1440,33 +1356,27 @@
         app:layout_constraintTop_toTopOf="parent">
 
         <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/comments_host"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipChildren="false"
             android:clipToPadding="false"
-            android:padding="@dimen/player_comments_panel_padding">
-
-            <include layout="@layout/include_video_comments_panel_content" />
-
-        </androidx.constraintlayout.widget.ConstraintLayout>
+            android:padding="@dimen/player_comments_panel_padding" />
     </com.google.android.material.card.MaterialCardView>
 
     <FrameLayout
         android:id="@+id/comment_image_viewer"
+        style="@style/BlblCustomFocus"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:background="@color/player_overlay_bg"
         android:clickable="true"
-        android:defaultFocusHighlightEnabled="false"
         android:elevation="20dp"
         android:focusable="true"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <include layout="@layout/include_video_comment_image_viewer_content" />
-    </FrameLayout>
+        app:layout_constraintTop_toTopOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

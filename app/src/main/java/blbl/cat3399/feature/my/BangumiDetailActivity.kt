@@ -2,10 +2,7 @@ package blbl.cat3399.feature.my
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.ProgressBar
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -20,7 +17,6 @@ import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.AppToast
 import blbl.cat3399.core.ui.BaseActivity
 import blbl.cat3399.core.ui.Immersive
-import blbl.cat3399.core.ui.ThemeColor
 import blbl.cat3399.core.ui.cloneInUserScale
 import blbl.cat3399.core.ui.smoothScrollToPositionStart
 import blbl.cat3399.core.util.Format
@@ -101,9 +97,6 @@ class BangumiDetailActivity : BaseActivity() {
         pendingContinueEpIdHint = continueEpIdArg
         pendingContinueEpIndexHint = continueEpIndexArg
 
-        showLoadingUi()
-        Immersive.apply(this, BiliClient.prefs.fullscreenEnabled)
-
         initUi()
         load(showRefreshing = true)
     }
@@ -116,27 +109,6 @@ class BangumiDetailActivity : BaseActivity() {
         if (binding.swipeRefresh.isRefreshing) return
         if (loadJob?.isActive == true) return
         load(showRefreshing = false)
-    }
-
-    private fun showLoadingUi() {
-        val root =
-            FrameLayout(this).apply {
-                ThemeColor.applyBackground(
-                    view = this,
-                    attr = R.attr.blblPageBackdrop,
-                    fallbackRes = R.color.blbl_bg,
-                )
-                addView(
-                    ProgressBar(this@BangumiDetailActivity),
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        gravity = Gravity.CENTER
-                    },
-                )
-            }
-        setContentView(root)
     }
 
     private fun initUi() {
@@ -265,7 +237,7 @@ class BangumiDetailActivity : BaseActivity() {
         metaText =
             buildList {
                 detail.subtitle?.takeIf { it.isNotBlank() }?.let { add(it) }
-                detail.ratingScore?.let { add(String.format("%.1f分", it)) }
+                detail.ratingScore?.let { add(String.format(java.util.Locale.CHINA, "%.1f分", it)) }
                 detail.views?.let { add("${Format.count(it)}次观看") }
                 detail.danmaku?.let { add("${Format.count(it)}条弹幕") }
             }.joinToString(" | ")

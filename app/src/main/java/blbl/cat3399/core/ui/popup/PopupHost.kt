@@ -1,5 +1,7 @@
 package blbl.cat3399.core.ui.popup
 
+import android.content.Context
+import androidx.annotation.LayoutRes
 import androidx.activity.ComponentActivity
 import android.os.Handler
 import android.os.Looper
@@ -183,6 +185,10 @@ internal class PopupHost private constructor(
         }
     }
 
+    /** The content slot and modal layer are both FrameLayouts, so retain XML margins and sizing. */
+    fun inflateContent(context: Context, @LayoutRes layout: Int): View =
+        LayoutInflater.from(context).inflate(layout, modalLayer, false)
+
     fun showModal(
         title: CharSequence?,
         contentView: View,
@@ -245,10 +251,8 @@ internal class PopupHost private constructor(
         content.removeAllViews()
         content.addView(
             contentView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ),
+            (contentView.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
         )
 
         // Consume clicks inside the card so "outside click to dismiss" works reliably.

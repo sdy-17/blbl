@@ -3,6 +3,8 @@ package blbl.cat3399.core.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
+import android.view.accessibility.AccessibilityManager
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
@@ -54,14 +56,14 @@ object AppToast {
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         dismissCurrent(root)
 
-        val view = LayoutInflater.from(root.context).inflate(R.layout.view_app_toast, root, false)
+        val view = LayoutInflater.from(activity.userScaledContext()).inflate(R.layout.view_app_toast, root, false)
         view.isClickable = false
         view.isFocusable = false
         view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 
         view.findViewById<ImageView>(R.id.iv_app_icon).setImageDrawable(
             runCatching { root.context.applicationInfo.loadIcon(root.context.packageManager) }
-                .getOrElse { root.context.getDrawable(R.mipmap.ic_launcher) },
+                .getOrElse { androidx.appcompat.content.res.AppCompatResources.getDrawable(root.context, R.mipmap.ic_launcher) },
         )
 
         val tvText = view.findViewById<TextView>(R.id.tv_text)
@@ -103,7 +105,12 @@ object AppToast {
 
         val hideRunnable = Runnable { hideInternal(root = root, view = view) }
         root.setTag(R.id.tag_app_toast_hide_runnable, hideRunnable)
-        mainHandler.postDelayed(hideRunnable, durationMs)
+        val timeout = if (Build.VERSION.SDK_INT >= 29) {
+            activity.getSystemService(AccessibilityManager::class.java)
+                ?.getRecommendedTimeoutMillis(durationMs.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT)
+                ?.toLong() ?: durationMs
+        } else durationMs
+        mainHandler.postDelayed(hideRunnable, timeout)
     }
 
     private fun hideInternal(root: FrameLayout, view: View) {
@@ -133,7 +140,10 @@ object AppToast {
         if (hide != null) mainHandler.removeCallbacks(hide)
 
         val current = root.getTag(R.id.tag_app_toast_view) as? View
-        if (current != null) root.removeView(current)
+        if (current != null) {
+            current.animate().cancel()
+            root.removeView(current)
+        }
 
         root.setTag(R.id.tag_app_toast_view, null)
         root.setTag(R.id.tag_app_toast_hide_runnable, null)
@@ -147,7 +157,7 @@ object AppToast {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
     private fun Context.findActivity(): Activity? {
-        var current: Context? = this
+        var current: Context? = UiUserScale.unwrap(this)
         while (current is ContextWrapper) {
             if (current is Activity) return current
             current = current.baseContext

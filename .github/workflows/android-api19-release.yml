@@ -1,133 +1,94 @@
-name: Android API19 Release
+name: Legacy API 19 private build
 
 on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Version name (e.g. 0.1.1)"
+        description: "Version number (major.minor.patch)"
         required: true
-      changelog:
-        description: "Release notes/changelog (optional; supports multiline)"
-        required: false
-        default: ""
+        type: string
+        default: "1.0.1"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-api19-release:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION_NAME: ${{ inputs.version_name }}
     steps:
+      - name: Validate build version
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_NAME" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]]
+          code=$(( (BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3]) * 100 ))
+          (( code >= 1 && code <= 2100000000 ))
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           ref: blbl-api19
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
+          distribution: temurin
           java-version: "17"
-          cache: "gradle"
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
-      - name: Mark API19 app label
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK
+        run: sdkmanager "platforms;android-36" "build-tools;34.0.0"
+
+      # Public repositories validate bytecode without accessing the signing key.
+      - name: Check release build without retaining files
+        if: github.event.repository.private != true
         run: |
-          set -euo pipefail
-          sed -i 's|<string name="app_name">.*</string>|<string name="app_name">Blbl-api19</string>|' app/src/main/res/values/strings.xml
-      - name: Decode keystore
-        run: |
-          mkdir -p keystore
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > keystore/release.keystore
-      - name: Build API19 release APK
+          ./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" \
+            :app:minifyKitkatReleaseWithR8 "-PversionName=$VERSION_NAME" "-PversionCode=$VERSION_CODE"
+
+      - name: Build and verify signed APK
+        if: github.event.repository.private == true
         env:
+          STORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleKitkatRelease -PversionName=${{ inputs.version_name }} -PversionCode=${{ github.run_number }}
-      - name: Archive release mapping
-        env:
-          VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
-          CLEAN_VERSION="${VERSION_NAME#v}"
-          MAPPING_SOURCE="app/build/outputs/mapping/kitkatRelease/mapping.txt"
-          test -s "${MAPPING_SOURCE}"
-          DOWNLOAD_MAPPING="app/build/outputs/mapping/kitkatRelease/blbl-${CLEAN_VERSION}-api19-mapping.txt"
-          cp "${MAPPING_SOURCE}" "${DOWNLOAD_MAPPING}"
-          echo "DOWNLOAD_MAPPING=${DOWNLOAD_MAPPING}" >> "${GITHUB_ENV}"
-      - name: Upload release mapping artifact
+          : "${STORE_BASE64:?}" "${RELEASE_STORE_PASSWORD:?}" "${RELEASE_KEY_ALIAS:?}" "${RELEASE_KEY_PASSWORD:?}"
+          umask 077
+          store=keystore/release.keystore
+          mkdir -p keystore
+          test ! -e "$store"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$STORE_BASE64" | base64 --decode > "$store"
+          unset STORE_BASE64
+          expected=$(keytool -exportcert -alias "$RELEASE_KEY_ALIAS" -keystore "$store" \
+            -storepass:env RELEASE_STORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          ./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" \
+            :app:assembleKitkatRelease "-PversionName=$VERSION_NAME" "-PversionCode=$VERSION_CODE"
+
+          output=app/build/outputs/apk/kitkat/release
+          apk="$output/app-kitkat-release.apk"
+          jq -e --arg version "$VERSION_NAME" --argjson code "$VERSION_CODE" '
+            .variantName == "kitkatRelease" and
+            (.elements | length == 1) and (.elements[0] |
+              .outputFile == "app-kitkat-release.apk" and .versionCode == $code and .versionName == $version)
+          ' "$output/output-metadata.json"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          signer=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+          [[ "$signer" == "$expected" ]]
+          package=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          app_id=$(jq -er .applicationId "$output/output-metadata.json")
+          [[ "$package" == "package: name='$app_id' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'"* ]]
+          cp "$apk" "$RUNNER_TEMP/api19-$VERSION_NAME-release.apk"
+
+      - name: Keep only the verified APK for private use
+        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
-          name: blbl-${{ inputs.version_name }}-api19-mapping
-          path: ${{ env.DOWNLOAD_MAPPING }}
+          name: api19-${{ inputs.version_name }}-release
+          path: ${{ runner.temp }}/api19-${{ inputs.version_name }}-release.apk
+          compression-level: 0
+          retention-days: 7
           if-no-files-found: error
-      - name: Upload API19 release APK to R2 (optional)
-        env:
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET || vars.R2_BUCKET }}
-          R2_PREFIX: ${{ vars.R2_PREFIX || secrets.R2_PREFIX }}
-          VERSION_NAME: ${{ inputs.version_name }}
-        run: |
-          set -euo pipefail
-          if [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ] || [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_BUCKET:-}" ]; then
-            echo "R2 variables not set, skipping upload."
-            exit 0
-          fi
-          if ! command -v aws >/dev/null 2>&1; then
-            echo "aws cli not found, installing..."
-            sudo apt-get update
-            sudo apt-get install -y awscli
-          fi
-
-          export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
-          export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
-          export AWS_REGION="auto"
-          export AWS_EC2_METADATA_DISABLED=true
-          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-
-          CLEAN_VERSION="${VERSION_NAME#v}"
-          KEY_PREFIX="${R2_PREFIX:-blbl}"
-          KEY_PREFIX="${KEY_PREFIX%/}"
-          if [ -n "${KEY_PREFIX}" ]; then
-            KEY_PREFIX="${KEY_PREFIX}/"
-          fi
-          if [ ! -s CHANGELOG.md ]; then
-            echo "CHANGELOG.md missing or empty."
-            exit 1
-          fi
-
-          APK_PATH="app/build/outputs/apk/kitkat/release/app-kitkat-release.apk"
-          printf '%s' "${CLEAN_VERSION}" > version-api19
-          aws s3 cp "version-api19" "s3://${R2_BUCKET}/${KEY_PREFIX}version-api19" --endpoint-url "${ENDPOINT}" --content-type "text/plain" --cache-control "no-cache"
-          aws s3 cp "CHANGELOG.md" "s3://${R2_BUCKET}/${KEY_PREFIX}CHANGELOG.md" --endpoint-url "${ENDPOINT}" --content-type "text/markdown; charset=utf-8" --cache-control "no-cache"
-          aws s3 cp "${APK_PATH}" "s3://${R2_BUCKET}/${KEY_PREFIX}blbl-${CLEAN_VERSION}-api19-release.apk" --endpoint-url "${ENDPOINT}" --content-type "application/vnd.android.package-archive"
-          aws s3 cp "${APK_PATH}" "s3://${R2_BUCKET}/${KEY_PREFIX}blbl-latest-api19-release.apk" --endpoint-url "${ENDPOINT}" --content-type "application/vnd.android.package-archive" --cache-control "no-cache"
-      - name: Upload API19 release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-api19-release-apk
-          path: app/build/outputs/apk/kitkat/release/app-kitkat-release.apk
-      - name: Publish API19 release APK to GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ inputs.version_name }}
-          RELEASE_TAG: ${{ startsWith(inputs.version_name, 'v') && inputs.version_name || format('v{0}', inputs.version_name) }}
-          CHANGELOG: ${{ inputs.changelog }}
-        run: |
-          set -euo pipefail
-          BUILD_SHA="$(git rev-parse HEAD)"
-          APK_PATH="app/build/outputs/apk/kitkat/release/app-kitkat-release.apk"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            if [ -n "${CHANGELOG:-}" ]; then
-              printf '%s' "$CHANGELOG" > changelog.md
-              gh release edit "$RELEASE_TAG" --notes-file changelog.md
-            fi
-          else
-            if [ -n "${CHANGELOG:-}" ]; then
-              printf '%s' "$CHANGELOG" > changelog.md
-              gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file changelog.md --target "$BUILD_SHA"
-            else
-              gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes --target "$BUILD_SHA"
-            fi
-          fi
-          gh release upload "$RELEASE_TAG" "${APK_PATH}#blbl-android-${VERSION_NAME}-api19-release.apk" "$DOWNLOAD_MAPPING" --clobber

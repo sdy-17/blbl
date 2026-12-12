@@ -14,7 +14,8 @@ sealed interface TestUpdateCheckState {
             get() = update.versionName
     }
 
-    data class Error(val message: String) : TestUpdateCheckState
+    data class Unavailable(val message: String) : TestUpdateCheckState
+    data object Error : TestUpdateCheckState
 }
 
 class SettingsState {

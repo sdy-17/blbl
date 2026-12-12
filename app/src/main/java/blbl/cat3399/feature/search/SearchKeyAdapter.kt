@@ -1,5 +1,7 @@
 package blbl.cat3399.feature.search
 
+import blbl.cat3399.core.ui.replaceRows
+import blbl.cat3399.core.ui.stableRowId
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
@@ -21,12 +23,10 @@ class SearchKeyAdapter(
     }
 
     fun submit(list: List<String>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { it }
     }
 
-    override fun getItemId(position: Int): Long = items[position].hashCode().toLong()
+    override fun getItemId(position: Int): Long = items[position].stableRowId()
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Vh {
         val binding =

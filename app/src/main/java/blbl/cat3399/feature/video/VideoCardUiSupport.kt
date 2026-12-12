@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.core.model.VideoCard
+import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.core.ui.postIfAlive
 import blbl.cat3399.core.ui.requestFocusAdapterPositionReliable
 import blbl.cat3399.feature.player.PlayerPlaylistItem
@@ -171,7 +172,18 @@ internal fun Context.openVideoDetailFromPlaybackSource(
     if (cards.isEmpty()) return
     val safePosition = position.coerceIn(0, cards.lastIndex)
     val token = playbackSource.buildPlaylistToken(index = safePosition) ?: return
-    startActivity(buildVideoDetailIntent(cards[safePosition], playlistToken = token, playlistIndex = safePosition))
+    val card = cards[safePosition]
+    val detail = buildVideoDetailIntent(card, playlistToken = token, playlistIndex = safePosition)
+    if ((playbackSource.source == "MyHistory" || playbackSource.source == "MyToView") &&
+        !card.progressFinished && (card.epId ?: 0L) <= 0L &&
+        !BiliClient.prefs.privateViewing && BiliClient.cookies.hasSessData()
+    ) {
+        card.progressSec?.takeIf { it >= 5L }?.let { seconds ->
+            detail.putExtra(VideoDetailActivity.EXTRA_CARD_PROGRESS_SEC, seconds)
+            detail.putExtra(VideoDetailActivity.EXTRA_CARD_PROFILE, BiliClient.profileKey())
+        }
+    }
+    startActivity(detail)
 }
 
 internal fun Context.openPlayerFromPlaybackHandle(
@@ -230,7 +242,7 @@ internal fun Context.openVideoFromPlaybackHandle(
     }
 }
 
-internal fun RecyclerView.removeVideoCardAndRestoreFocus(
+internal fun RecyclerView?.removeVideoCardAndRestoreFocus(
     adapter: VideoCardAdapter,
     stableKey: String,
     isAlive: () -> Boolean,
@@ -238,12 +250,13 @@ internal fun RecyclerView.removeVideoCardAndRestoreFocus(
 ): Boolean {
     val removedIndex = adapter.removeByStableKey(stableKey)
     if (removedIndex < 0) return false
+    // The adapter survives view recreation. Always apply a successful removal, even when detached.
+    if (this == null) return true
 
     postIfAlive(isAlive = isAlive) {
         val itemCount = adapter.itemCount
         if (itemCount <= 0) {
-            onEmpty?.invoke()
-            requestFocus()
+            if (onEmpty != null) onEmpty() else requestFocus()
             return@postIfAlive
         }
 

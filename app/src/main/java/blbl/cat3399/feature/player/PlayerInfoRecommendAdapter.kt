@@ -1,5 +1,7 @@
 package blbl.cat3399.feature.player
 
+import blbl.cat3399.core.ui.replaceRows
+import blbl.cat3399.core.ui.stableRowId
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.view.isVisible
@@ -21,12 +23,10 @@ internal class PlayerInfoRecommendAdapter(
     }
 
     fun submit(list: List<VideoCard>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        replaceRows(items, list) { it.stableKey() }
     }
 
-    override fun getItemId(position: Int): Long = items[position].stableKey().hashCode().toLong()
+    override fun getItemId(position: Int): Long = items[position].stableKey().stableRowId()
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Vh {
         val binding =
@@ -38,6 +38,11 @@ internal class PlayerInfoRecommendAdapter(
         return Vh(binding)
     }
 
+    override fun onViewRecycled(holder: Vh) {
+        holder.releaseImage()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: Vh, position: Int) {
         holder.bind(items[position], position, onClick)
     }
@@ -47,6 +52,8 @@ internal class PlayerInfoRecommendAdapter(
     internal class Vh(
         private val binding: ItemPlayerInfoRecommendBinding,
     ) : RecyclerView.ViewHolder(binding.root) {
+        fun releaseImage() = ImageLoader.loadInto(binding.ivCover, null)
+
         fun bind(
             item: VideoCard,
             position: Int,

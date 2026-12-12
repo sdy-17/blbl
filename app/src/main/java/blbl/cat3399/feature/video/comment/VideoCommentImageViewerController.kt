@@ -2,6 +2,8 @@ package blbl.cat3399.feature.video.comment
 
 import android.view.KeyEvent
 import android.view.View
+import android.widget.TextView
+import blbl.cat3399.R
 import blbl.cat3399.core.image.ImageLoader
 import blbl.cat3399.core.ui.FocusReturn
 
@@ -20,10 +22,11 @@ internal class VideoCommentImageViewerController(
     private val focusReturn = FocusReturn()
     private var pictures: List<VideoCommentPicture> = emptyList()
     private var index: Int = 0
+    private var closingKey: Int? = null
+    private val status: TextView = views.container.findViewById(R.id.tv_comment_image_status)
 
     init {
         views.container.visibility = View.GONE
-        views.image.setSourceDimensions(width = null, height = null)
         ImageLoader.loadInto(views.image, null)
         views.image.resetViewport()
 
@@ -32,36 +35,17 @@ internal class VideoCommentImageViewerController(
             close()
         }
 
-        views.previous.setOnClickListener {
+        // Keep a single keyboard target, even when opening a thumbnail in touch mode.
+        views.container.isFocusableInTouchMode = true
+        views.container.contentDescription = views.container.context.getString(R.string.comment_viewer_close)
+        views.previous.setOnClickListener { if (isVisible() && !views.image.isZoomed()) previous() }
+        views.next.setOnClickListener { if (isVisible() && !views.image.isZoomed()) next() }
+        views.image.setOnClickListener {
             if (!isVisible()) return@setOnClickListener
-            if (views.image.isZoomed()) return@setOnClickListener
-            previous()
+            if (views.image.hasImage()) views.image.toggleDpadZoom() else render()
         }
-        views.next.setOnClickListener {
-            if (!isVisible()) return@setOnClickListener
-            if (views.image.isZoomed()) return@setOnClickListener
-            next()
-        }
-        views.image.onNavigatePrevious = {
-            if (isVisible() && !views.image.isZoomed()) {
-                previous()
-            }
-        }
-        views.image.onNavigateNext = {
-            if (isVisible() && !views.image.isZoomed()) {
-                next()
-            }
-        }
-        views.image.onBlankAreaTap = {
-            if (isVisible()) {
-                close()
-            }
-        }
-        views.image.onZoomStateChanged = {
-            if (isVisible()) {
-                updateNavigationUi()
-            }
-        }
+        views.image.onBlankAreaTap = { close() }
+        views.image.onImageStateChanged = { if (isVisible()) updateNavigationUi() }
     }
 
     fun isVisible(): Boolean = views.container.visibility == View.VISIBLE
@@ -76,7 +60,7 @@ internal class VideoCommentImageViewerController(
 
         this.pictures = safePictures
         index = startIndex.coerceIn(0, safePictures.lastIndex)
-        focusReturn.capture(currentFocusProvider())
+        if (!isVisible()) focusReturn.capture(currentFocusProvider())
 
         views.container.visibility = View.VISIBLE
         views.container.bringToFront()
@@ -91,7 +75,6 @@ internal class VideoCommentImageViewerController(
         if (!isVisible()) return
 
         views.container.visibility = View.GONE
-        views.image.setSourceDimensions(width = null, height = null)
         ImageLoader.loadInto(views.image, null)
         views.image.resetViewport()
         pictures = emptyList()
@@ -105,84 +88,40 @@ internal class VideoCommentImageViewerController(
         focusReturn.restoreAndClear(fallback = fallbackFocusProvider(), postOnFail = false)
     }
 
-    fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    fun handleBack(): Boolean {
         if (!isVisible()) return false
+        if (views.image.isZoomed()) views.image.resetViewport() else close()
+        return true
+    }
 
-        val keyCode = event.keyCode
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_BACK -> {
-                    close()
-                    return true
-                }
-
-                KeyEvent.KEYCODE_MENU,
-                KeyEvent.KEYCODE_SETTINGS,
-                KeyEvent.KEYCODE_INFO,
-                KeyEvent.KEYCODE_GUIDE,
-                -> return true
-
-                KeyEvent.KEYCODE_DPAD_CENTER,
-                KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER,
-                -> {
-                    views.image.toggleDpadZoom()
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (views.image.isZoomed()) {
-                        views.image.panLeft()
-                    } else {
-                        previous()
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (views.image.isZoomed()) {
-                        views.image.panRight()
-                    } else {
-                        next()
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (views.image.isZoomed()) {
-                        views.image.panUp()
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (views.image.isZoomed()) {
-                        views.image.panDown()
-                    }
-                    return true
-                }
+    fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // The player dispatches global shortcuts even after the viewer has been hidden.
+        if (closingKey == event.keyCode) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                closingKey = null
+                return true
             }
+            if (event.repeatCount > 0) return true
+            closingKey = null
         }
-
-        if (event.action == KeyEvent.ACTION_UP) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_BACK,
-                KeyEvent.KEYCODE_MENU,
-                KeyEvent.KEYCODE_SETTINGS,
-                KeyEvent.KEYCODE_INFO,
-                KeyEvent.KEYCODE_GUIDE,
-                KeyEvent.KEYCODE_DPAD_LEFT,
-                KeyEvent.KEYCODE_DPAD_RIGHT,
-                KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_CENTER,
-                KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER,
-                -> return true
+        if (!isVisible()) return false
+        val action = commentImageAction(event.keyCode, views.image.isZoomed(), event.repeatCount > 0) ?: return false
+        if (event.action != KeyEvent.ACTION_DOWN) return true
+        when (action) {
+            CommentImageAction.BACK -> {
+                handleBack()
+                if (!isVisible()) closingKey = event.keyCode
             }
+            CommentImageAction.ACTIVATE -> views.image.performClick()
+            CommentImageAction.PREVIOUS -> previous()
+            CommentImageAction.NEXT -> next()
+            CommentImageAction.PAN_LEFT -> views.image.panLeft()
+            CommentImageAction.PAN_RIGHT -> views.image.panRight()
+            CommentImageAction.PAN_UP -> views.image.panUp()
+            CommentImageAction.PAN_DOWN -> views.image.panDown()
+            CommentImageAction.CONSUME -> Unit
         }
-
-        return false
+        return true
     }
 
     private fun render() {
@@ -196,7 +135,6 @@ internal class VideoCommentImageViewerController(
         index = idx
         val picture = currentPictures[idx]
         views.image.resetViewport()
-        views.image.setSourceDimensions(width = picture.width, height = picture.height)
         ImageLoader.loadInto(views.image, picture.url)
         updateNavigationUi()
     }
@@ -216,10 +154,28 @@ internal class VideoCommentImageViewerController(
     }
 
     private fun updateNavigationUi() {
-        val showNavigation = pictures.size > 1 && !views.image.isZoomed()
-        views.previous.visibility =
-            if (showNavigation && index > 0) View.VISIBLE else View.GONE
-        views.next.visibility =
-            if (showNavigation && index < pictures.lastIndex) View.VISIBLE else View.GONE
+        if (pictures.isEmpty()) return
+        val zoomed = views.image.isZoomed()
+        val hasPrevious = !zoomed && index > 0
+        val hasNext = !zoomed && index < pictures.lastIndex
+        views.previous.visibility = if (hasPrevious) View.VISIBLE else View.GONE
+        views.next.visibility = if (hasNext) View.VISIBLE else View.GONE
+        views.image.onNavigatePrevious = if (hasPrevious) ::previous else null
+        views.image.onNavigateNext = if (hasNext) ::next else null
+        val hint = status.context.getString(
+            when {
+                !views.image.hasImage() -> R.string.comment_viewer_retry
+                zoomed -> R.string.comment_viewer_pan
+                pictures.size > 1 -> R.string.comment_viewer_gallery
+                else -> R.string.comment_viewer_zoom
+            },
+        )
+        val text = status.context.getString(R.string.comment_viewer_page, index + 1, pictures.size, hint)
+        if (status.text != text) {
+            status.text = text
+            views.image.contentDescription = status.context.getString(
+                R.string.comment_viewer_description, index + 1, pictures.size, hint,
+            )
+        }
     }
 }

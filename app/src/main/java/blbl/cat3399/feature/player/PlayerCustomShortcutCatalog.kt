@@ -1,6 +1,7 @@
 package blbl.cat3399.feature.player
 
 import blbl.cat3399.core.prefs.AppPrefs
+import blbl.cat3399.core.prefs.PlaybackTool
 import blbl.cat3399.core.prefs.PlayerCustomShortcutAction
 import blbl.cat3399.core.prefs.PlayerCustomShortcutOpenVideoListTarget
 import blbl.cat3399.core.prefs.PlayerPlaybackModes
@@ -13,6 +14,15 @@ internal data class PlayerCustomShortcutActionOption(
     val label: String,
     val requiresValue: Boolean,
 )
+
+internal enum class ShortcutGroup(val title: String) {
+    PLAY("常用播放与选集"),
+    NAVIGATION("跳转、章节与书签"),
+    PICTURE("倍速、画质与声音"),
+    TEXT("字幕与弹幕"),
+    SOCIAL("详情与互动"),
+    LIVE("直播专用"),
+}
 
 internal data class PlayerCustomShortcutValueChoice(
     val label: String,
@@ -34,6 +44,8 @@ internal object PlayerCustomShortcutCatalog {
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_TOGGLE_PLAY_PAUSE, "播放/暂停", requiresValue = false),
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_PLAY_PREVIOUS, "上一个", requiresValue = false),
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_PLAY_NEXT, "下一个", requiresValue = false),
+            PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_SEEK_BY, "按固定秒数快进或后退", requiresValue = true),
+            *PlaybackTool.entries.map { PlayerCustomShortcutActionOption(it.key, it.title, requiresValue = false) }.toTypedArray(),
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_OPEN_VIDEO_DETAIL, "打开视频详情", requiresValue = false),
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_OPEN_UP_DETAIL, "打开 UP 主页", requiresValue = false),
             PlayerCustomShortcutActionOption(PlayerCustomShortcutAction.TYPE_LIKE, "点赞", requiresValue = false),
@@ -60,9 +72,33 @@ internal object PlayerCustomShortcutCatalog {
 
     fun actionOptions(): List<PlayerCustomShortcutActionOption> = actionOptionsInternal
 
+    fun groupFor(type: String?): ShortcutGroup =
+        when (type) {
+            PlayerCustomShortcutAction.TYPE_SEEK_BY, PlaybackTool.JUMP.key, PlaybackTool.CHAPTERS.key,
+            PlaybackTool.PREVIOUS_CHAPTER.key, PlaybackTool.NEXT_CHAPTER.key, PlaybackTool.BOOKMARK.key,
+            PlaybackTool.BOOKMARKS.key, PlaybackTool.LOOP.key -> ShortcutGroup.NAVIGATION
+            PlayerCustomShortcutAction.TYPE_SET_PLAYBACK_SPEED, PlayerCustomShortcutAction.TYPE_SET_RESOLUTION_QN,
+            PlayerCustomShortcutAction.TYPE_SET_AUDIO_ID, PlayerCustomShortcutAction.TYPE_SET_CODEC -> ShortcutGroup.PICTURE
+            PlaybackTool.SUBTITLES.key, PlaybackTool.DANMAKU.key, PlayerCustomShortcutAction.TYPE_TOGGLE_SUBTITLES,
+            PlayerCustomShortcutAction.TYPE_SET_SUBTITLE_LANG, PlayerCustomShortcutAction.TYPE_SET_SUBTITLE_TEXT_SIZE,
+            PlayerCustomShortcutAction.TYPE_TOGGLE_DANMAKU, PlayerCustomShortcutAction.TYPE_SET_DANMAKU_OPACITY,
+            PlayerCustomShortcutAction.TYPE_SET_DANMAKU_TEXT_SIZE, PlayerCustomShortcutAction.TYPE_SET_DANMAKU_SPEED,
+            PlayerCustomShortcutAction.TYPE_SET_DANMAKU_AREA -> ShortcutGroup.TEXT
+            PlayerCustomShortcutAction.TYPE_OPEN_COMMENTS, PlayerCustomShortcutAction.TYPE_OPEN_VIDEO_DETAIL,
+            PlayerCustomShortcutAction.TYPE_OPEN_UP_DETAIL, PlayerCustomShortcutAction.TYPE_LIKE,
+            PlayerCustomShortcutAction.TYPE_COIN, PlayerCustomShortcutAction.TYPE_FAV -> ShortcutGroup.SOCIAL
+            PlaybackTool.LIVE_ROOMS.key, PlaybackTool.LIVE_AUDIO.key, PlaybackTool.LIVE_RECONNECT.key -> ShortcutGroup.LIVE
+            else -> ShortcutGroup.PLAY
+        }
+
+    private val optionsByGroup = actionOptionsInternal.groupBy { groupFor(it.type) }
+
+    fun optionsFor(group: ShortcutGroup): List<PlayerCustomShortcutActionOption> = optionsByGroup[group].orEmpty()
+
     fun actionTitle(type: String): String = actionOptionsByType[type]?.label ?: type
 
     fun createAction(type: String): PlayerCustomShortcutAction? {
+        PlaybackTool.action(type)?.let { return it }
         return when (type) {
             PlayerCustomShortcutAction.TYPE_OPEN_COMMENTS -> PlayerCustomShortcutAction.OpenComments
             PlayerCustomShortcutAction.TYPE_OPEN_SETTINGS -> PlayerCustomShortcutAction.OpenSettings
@@ -85,6 +121,9 @@ internal object PlayerCustomShortcutCatalog {
 
     fun actionLabel(action: PlayerCustomShortcutAction): String {
         return when (action) {
+            is PlayerCustomShortcutAction.Tool -> action.tool.title
+            is PlayerCustomShortcutAction.SeekBy ->
+                if (action.seconds < 0) "后退 ${-action.seconds} 秒" else "快进 ${action.seconds} 秒"
             is PlayerCustomShortcutAction.OpenVideoList -> "打开视频列表：${openVideoListTargetText(action.target)}"
             PlayerCustomShortcutAction.OpenComments -> "打开评论"
             PlayerCustomShortcutAction.OpenSettings -> "打开设置"
@@ -127,6 +166,17 @@ internal object PlayerCustomShortcutCatalog {
         currentAction: PlayerCustomShortcutAction?,
     ): PlayerCustomShortcutValuePickerConfig? {
         return when (type) {
+            PlayerCustomShortcutAction.TYPE_SEEK_BY -> {
+                val step = (currentAction as? PlayerCustomShortcutAction.SeekBy)?.seconds ?: 10
+                val steps = PlayerCustomShortcutAction.seekSteps
+                PlayerCustomShortcutValuePickerConfig(
+                    choices = steps.map { seconds ->
+                        val action = PlayerCustomShortcutAction.SeekBy(seconds)
+                        PlayerCustomShortcutValueChoice(actionLabel(action), action)
+                    },
+                    checkedIndex = steps.indexOf(step).takeIf { it >= 0 } ?: steps.indexOf(10),
+                )
+            }
             PlayerCustomShortcutAction.TYPE_OPEN_VIDEO_LIST -> {
                 val options =
                     listOf(
