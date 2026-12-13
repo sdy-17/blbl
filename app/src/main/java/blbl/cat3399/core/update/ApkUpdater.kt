@@ -203,24 +203,30 @@ object ApkUpdater {
 
     @Suppress("DEPRECATION")
     private fun PackageInfo.identity(): PackageIdentity {
-        val certificates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            signingInfo?.apkContentsSigners
-        } else signatures
+        // Both fields are requested because older Android archive parsers may omit SigningInfo.
+        val modern = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) signingInfo?.apkContentsSigners else null
+        val certificates = preferredSigners(modern.orEmpty().toList(), signatures.orEmpty().toList())
         val flags = applicationInfo?.flags ?: throw UnverifiedUpdateException()
         return PackageIdentity(
             packageName, versionName, PackageInfoCompat.getLongVersionCode(this),
-            certificates.orEmpty().mapTo(hashSetOf()) { sha256().digest(it.toByteArray()).hex() },
+            certificates.mapTo(hashSetOf()) { sha256().digest(it.toByteArray()).hex() },
             flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
         )
     }
 
-    // API 21–27 only expose GET_SIGNATURES. Compare all current signers on both paths.
+    @Suppress("DEPRECATION")
+    internal fun signatureQueryFlags(sdk: Int): Int =
+        if (sdk >= 28) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
+
+    internal fun <T> preferredSigners(modern: List<T>, legacy: List<T>): List<T> =
+        modern.ifEmpty { legacy }
+
+    // Missing certificates still reject the APK. Compare complete signer sets.
     @SuppressLint("PackageManagerGetSignatures")
     @Suppress("DEPRECATION")
     private fun verifyArchive(context: Context, file: File, update: RemoteUpdate) {
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else PackageManager.GET_SIGNATURES
+        val flags = signatureQueryFlags(Build.VERSION.SDK_INT)
         val manager = context.packageManager
         val installed = manager.getPackageInfo(context.packageName, flags)
         val apk = manager.getPackageArchiveInfo(file.absolutePath, flags) ?: throw UnverifiedUpdateException()

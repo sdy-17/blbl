@@ -127,6 +127,27 @@ class ApkUpdaterProtocolTest {
         }
     }
 
+    @Test fun archiveSignerQueriesSupportAndroidNineWithoutSkippingCertificateChecks() {
+        assertEquals(64, ApkUpdater.signatureQueryFlags(21))
+        assertEquals(64, ApkUpdater.signatureQueryFlags(27))
+        for (sdk in listOf(28, 29, 30, 33, 34, 36)) {
+            assertEquals(134217728 or 64, ApkUpdater.signatureQueryFlags(sdk))
+        }
+        assertEquals(listOf("current-a", "current-b"),
+            ApkUpdater.preferredSigners(listOf("current-a", "current-b"), listOf("past")))
+        assertEquals(listOf("legacy-a", "legacy-b"),
+            ApkUpdater.preferredSigners(emptyList(), listOf("legacy-a", "legacy-b")))
+        val missing = ApkUpdater.preferredSigners(emptyList<String>(), emptyList()).toSet()
+        val installed = PackageIdentity(packageName, "1.0.1", 1_000_100L, setOf("trusted"), false)
+        val update = parsed().copy(versionName = "1.0.2", versionCode = 1_000_200)
+        for (certs in listOf(missing, setOf("other"), setOf("trusted", "other"))) {
+            assertThrows(UnverifiedUpdateException::class.java) {
+                ApkUpdater.verifyIdentity(installed,
+                    installed.copy(versionName = "1.0.2", versionCode = 1_000_200L, signers = certs), update)
+            }
+        }
+    }
+
     @Test fun installationRequiresExactIdentityAndCompleteSignerSet() {
         val installed = PackageIdentity(packageName, "1.0.0", 1_000_000L, setOf("first", "second"), false)
         val apk = installed.copy(versionName = "1.0.1", versionCode = 1_000_100L)
