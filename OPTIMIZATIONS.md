@@ -2,6 +2,12 @@
 
 本文介绍 BiliDeck 1.0.1（2026-12-13 发布）。第一至七版沿用开发时的轮次编号。安装包区别与构建命令见 [README](README.md)。
 
+## 1.0.4 空降助手节点迁移与多节点回退
+
+- 原 `bsbsb.top` 及 `154.222.28.109` 已于 2026-12-04 停止服务，默认服务器切换至 Re:BilibiliSponsorBlock 主节点 `https://bsb.prts.cc`。
+- 默认查询依次回退 `https://bsb.mugendaimewtype.com`、`https://eo.bsb.9612306.xyz`、`https://bili.vps-hz2-ali.wzjer.com`；提交片段在两个 `read-write` 主节点间回退；自定义服务器不回退公共节点。
+- 识别 HTML 404 错误页、5xx/429 及网络异常触发回退，并在当前会话内优先复用已验证可用的默认节点；历史配置中的 `bsbsb.top` / `154.222.28.109` 自动平滑迁移。
+
 ## 1.0.3 安装兼容性
 
 - 修复 Android 9 等系统读取更新 APK 时遗漏新版签名字段的问题，同时请求新旧字段并核对完整签名集合。

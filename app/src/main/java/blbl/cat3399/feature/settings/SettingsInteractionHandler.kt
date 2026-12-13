@@ -2521,12 +2521,14 @@ class SettingsInteractionHandler(
             onPositive = { text ->
                 val url = AppPrefs.normalizePlayerAutoSkipServerBaseUrl(text) ?: return@input
                 prefs.playerAutoSkipServerBaseUrl = url
+                blbl.cat3399.core.api.SponsorBlockApi.resetPreferredDefaultServer()
                 evictNetworkConnections()
                 AppToast.show(activity, "已更新空降助手服务器地址")
                 renderer.showSection(sectionIndex, focusId = focusId)
             },
             onNeutral = {
                 prefs.playerAutoSkipServerBaseUrl = AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+                blbl.cat3399.core.api.SponsorBlockApi.resetPreferredDefaultServer()
                 evictNetworkConnections()
                 AppToast.show(activity, "服务器地址已恢复默认")
                 renderer.showSection(sectionIndex, focusId = focusId)

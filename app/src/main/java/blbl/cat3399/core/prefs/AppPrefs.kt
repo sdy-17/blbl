@@ -608,15 +608,13 @@ class AppPrefs(context: Context) {
         }
 
     var playerAutoSkipServerBaseUrl: String
-        get() =
-            normalizePlayerAutoSkipServerBaseUrl(prefs.getString(KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL, null))
-                ?: DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+        get() = resolvePlayerAutoSkipServerBaseUrl(prefs.getString(KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL, null))
         set(value) {
-            val normalized = normalizePlayerAutoSkipServerBaseUrl(value) ?: DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
-            if (normalized == DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL) {
+            val resolved = resolvePlayerAutoSkipServerBaseUrl(value)
+            if (resolved == DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL) {
                 prefs.edit().remove(KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL).apply()
             } else {
-                prefs.edit().putString(KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL, normalized).apply()
+                prefs.edit().putString(KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL, resolved).apply()
             }
         }
 
@@ -1350,8 +1348,24 @@ class AppPrefs(context: Context) {
         val PLAYER_HOLD_SCRUB_SECONDS_OPTIONS: Set<Int> = linkedSetOf(5, 8, 10, 12, 15, 17, 20, 22, 25, 27, 30)
         const val PLAYER_HOLD_SCRUB_SECONDS_DEFAULT = 10
 
-        const val DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL = "https://bsbsb.top"
-        const val FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL = "http://154.222.28.109"
+        const val DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL = "https://bsb.prts.cc"
+        const val FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL = "https://bsb.mugendaimewtype.com"
+        val DEFAULT_PLAYER_AUTO_SKIP_FALLBACK_SERVER_BASE_URLS: List<String> =
+            listOf(
+                FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL,
+                "https://eo.bsb.9612306.xyz",
+                "https://bili.vps-hz2-ali.wzjer.com",
+            )
+        val DEFAULT_PLAYER_AUTO_SKIP_SUBMIT_FALLBACK_SERVER_BASE_URLS: List<String> =
+            listOf(FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL)
+        private val RETIRED_DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URLS: Set<String> =
+            setOf(
+                "https://bsbsb.top",
+                "https://www.bsbsb.top",
+                "http://bsbsb.top",
+                "http://www.bsbsb.top",
+                "http://154.222.28.109",
+            )
 
         const val PLAYER_VIDEOSHOT_PREVIEW_SIZE_OFF = "off"
         const val PLAYER_VIDEOSHOT_PREVIEW_SIZE_SMALL = "small"
@@ -1464,6 +1478,14 @@ class AppPrefs(context: Context) {
             val url = value.toHttpUrlOrNull() ?: return null
             if (url.query != null || url.fragment != null) return null
             return url.toString().trimEnd('/')
+        }
+
+        fun resolvePlayerAutoSkipServerBaseUrl(raw: String?): String {
+            val normalized = normalizePlayerAutoSkipServerBaseUrl(raw) ?: return DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+            if (normalized.lowercase(java.util.Locale.US) in RETIRED_DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URLS) {
+                return DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+            }
+            return normalized
         }
 
         fun normalizeThemePreset(value: String?): String {

@@ -73,8 +73,54 @@ object SponsorBlockApi {
 
     private data class RequestAttempt(
         val result: FetchResult,
-        val isNetworkFailure: Boolean,
+        val isRetryableFailure: Boolean,
     )
+
+    private data class SubmitAttempt(
+        val result: SubmitResult,
+        val isRetryableFailure: Boolean,
+    )
+
+    @Volatile
+    private var preferredDefaultQueryBaseUrl: String? = null
+
+    @Volatile
+    private var preferredDefaultSubmitBaseUrl: String? = null
+
+    internal fun resetPreferredDefaultServer() {
+        preferredDefaultQueryBaseUrl = null
+        preferredDefaultSubmitBaseUrl = null
+    }
+
+    internal fun candidateServerBaseUrls(
+        configuredBaseUrl: String,
+        forSubmit: Boolean = false,
+        preferredDefault: String? = null,
+    ): List<String> {
+        val primary = AppPrefs.resolvePlayerAutoSkipServerBaseUrl(configuredBaseUrl)
+        if (primary != AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL) {
+            return listOf(primary)
+        }
+        val fallbacks =
+            if (forSubmit) {
+                AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SUBMIT_FALLBACK_SERVER_BASE_URLS
+            } else {
+                AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_FALLBACK_SERVER_BASE_URLS
+            }
+        val defaults = LinkedHashSet<String>(1 + fallbacks.size)
+        defaults.add(primary)
+        for (url in fallbacks) {
+            val normalized = AppPrefs.normalizePlayerAutoSkipServerBaseUrl(url) ?: continue
+            defaults.add(normalized)
+        }
+        val ordered = defaults.toMutableList()
+        val preferred = preferredDefault?.takeIf { it in ordered }
+        if (preferred != null && ordered.firstOrNull() != preferred) {
+            ordered.remove(preferred)
+            ordered.add(0, preferred)
+        }
+        return ordered
+    }
 
     suspend fun skipSegments(bvid: String, cid: Long, forceRefresh: Boolean = false): FetchResult {
         val safeBvid = bvid.trim()
@@ -148,8 +194,14 @@ object SponsorBlockApi {
             return SubmitResult(state = SubmitState.ERROR, detail = "invalid_args")
         }
 
-        val baseUrl = BiliClient.prefs.playerAutoSkipServerBaseUrl
-        val url = "$baseUrl/api/skipSegments"
+        val configuredBaseUrl = BiliClient.prefs.playerAutoSkipServerBaseUrl
+        val isDefault = configuredBaseUrl == AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+        val candidates =
+            candidateServerBaseUrls(
+                configuredBaseUrl = configuredBaseUrl,
+                forSubmit = true,
+                preferredDefault = if (isDefault) preferredDefaultSubmitBaseUrl else null,
+            )
         val bodyText =
             buildSubmitSkipSegmentsJson(
                 bvid = safeBvid,
@@ -159,6 +211,40 @@ object SponsorBlockApi {
                 videoDurationMs = videoDurationMs,
                 segments = validSegments,
             ).toString()
+
+        val failures = ArrayList<String>(candidates.size)
+        for ((index, baseUrl) in candidates.withIndex()) {
+            val attempt =
+                submitSkipSegmentsOnce(
+                    baseUrl = baseUrl,
+                    bodyText = bodyText,
+                )
+            if (!attempt.isRetryableFailure) {
+                if (isDefault && attempt.result.state == SubmitState.SUCCESS) {
+                    preferredDefaultSubmitBaseUrl = baseUrl
+                }
+                return attempt.result.also { logSubmitResult(safeBvid, cid, it) }
+            }
+            failures.add(attempt.result.detail ?: "base=$baseUrl error")
+            if (index + 1 < candidates.size) {
+                AppLog.w(
+                    TAG,
+                    "submitSkipSegments retryable failure on base=$baseUrl, next=${candidates[index + 1]} " +
+                        "bvid=$safeBvid cid=$cid detail=${attempt.result.detail.orEmpty()}",
+                )
+            }
+        }
+        return SubmitResult(
+            state = SubmitState.ERROR,
+            detail = failures.joinToString("; "),
+        ).also { logSubmitResult(safeBvid, cid, it) }
+    }
+
+    private suspend fun submitSkipSegmentsOnce(
+        baseUrl: String,
+        bodyText: String,
+    ): SubmitAttempt {
+        val url = "$baseUrl/api/skipSegments"
         return runCatching {
             BiliClient.requestStringResponse(
                 url = url,
@@ -170,62 +256,83 @@ object SponsorBlockApi {
         }.fold(
             onSuccess = { response ->
                 if (!response.isSuccessful) {
-                    return SubmitResult(
-                        state = SubmitState.ERROR,
-                        httpCode = response.code,
-                        detail = "http_${response.code}: ${extractErrorMessage(response.body)}",
-                    ).also { logSubmitResult(safeBvid, cid, it) }
+                    val isHtml404 = response.code == 404 && isHtmlErrorBody(response.body)
+                    val retryable = isRetryableHttpCode(response.code) || isHtml404
+                    return SubmitAttempt(
+                        result =
+                            SubmitResult(
+                                state = SubmitState.ERROR,
+                                httpCode = response.code,
+                                detail = "http_${response.code}: ${extractErrorMessage(response.body)} base=$baseUrl",
+                            ),
+                        isRetryableFailure = retryable,
+                    )
                 }
                 val parsed =
                     runCatching { parseSubmitResponse(response.body) }
                         .getOrElse { t ->
-                            return SubmitResult(
-                                state = SubmitState.ERROR,
-                                httpCode = response.code,
-                                detail = "parse:${t.message.orEmpty()}",
-                            ).also { logSubmitResult(safeBvid, cid, it) }
+                            return SubmitAttempt(
+                                result =
+                                    SubmitResult(
+                                        state = SubmitState.ERROR,
+                                        httpCode = response.code,
+                                        detail = "parse:${t.message.orEmpty()} base=$baseUrl",
+                                    ),
+                                isRetryableFailure = false,
+                            )
                         }
-                SubmitResult(
-                    state = SubmitState.SUCCESS,
-                    segments = parsed,
-                    httpCode = response.code,
-                    detail = "base=$baseUrl",
-                ).also { logSubmitResult(safeBvid, cid, it) }
+                SubmitAttempt(
+                    result =
+                        SubmitResult(
+                            state = SubmitState.SUCCESS,
+                            segments = parsed,
+                            httpCode = response.code,
+                            detail = "base=$baseUrl",
+                        ),
+                    isRetryableFailure = false,
+                )
             },
             onFailure = { t ->
-                SubmitResult(
-                    state = SubmitState.ERROR,
-                    detail = "${t.javaClass.simpleName}:${t.message.orEmpty()} base=$baseUrl",
-                ).also { logSubmitResult(safeBvid, cid, it) }
+                SubmitAttempt(
+                    result =
+                        SubmitResult(
+                            state = SubmitState.ERROR,
+                            detail = "${t.javaClass.simpleName}:${t.message.orEmpty()} base=$baseUrl",
+                        ),
+                    isRetryableFailure = isRetryableNetworkFailure(t),
+                )
             },
         )
     }
 
     private suspend fun querySkipSegments(bvid: String, cid: Long?, forceRefresh: Boolean): FetchResult {
-        val primaryBaseUrl = BiliClient.prefs.playerAutoSkipServerBaseUrl
-        val primary = querySkipSegmentsOnce(baseUrl = primaryBaseUrl, bvid = bvid, cid = cid, forceRefresh = forceRefresh)
-        if (!primary.isNetworkFailure || primaryBaseUrl == AppPrefs.FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL) {
-            return primary.result
-        }
-
-        AppLog.w(
-            TAG,
-            "skipSegments primary network failure, retry fallback base=${AppPrefs.FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL} " +
-                "bvid=$bvid ${requestScopeLabel(cid)} detail=${primary.result.detail.orEmpty()}",
-        )
-        val fallback =
-            querySkipSegmentsOnce(
-                baseUrl = AppPrefs.FALLBACK_PLAYER_AUTO_SKIP_SERVER_BASE_URL,
-                bvid = bvid,
-                cid = cid,
-                forceRefresh = forceRefresh,
+        val configuredBaseUrl = BiliClient.prefs.playerAutoSkipServerBaseUrl
+        val isDefault = configuredBaseUrl == AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL
+        val candidates =
+            candidateServerBaseUrls(
+                configuredBaseUrl = configuredBaseUrl,
+                forSubmit = false,
+                preferredDefault = if (isDefault) preferredDefaultQueryBaseUrl else null,
             )
-        if (fallback.isNetworkFailure) {
-            val primaryDetail = primary.result.detail ?: "primary_network_error"
-            val fallbackDetail = fallback.result.detail ?: "fallback_network_error"
-            return FetchResult(state = FetchState.ERROR, detail = "primary=$primaryDetail; retry=$fallbackDetail")
+
+        val failures = ArrayList<String>(candidates.size)
+        for ((index, baseUrl) in candidates.withIndex()) {
+            val attempt = querySkipSegmentsOnce(baseUrl = baseUrl, bvid = bvid, cid = cid, forceRefresh = forceRefresh)
+            if (!attempt.isRetryableFailure) {
+                if (isDefault) preferredDefaultQueryBaseUrl = baseUrl
+                val result = attempt.result
+                return if (index > 0) result.annotate("retry_fallback_node") else result
+            }
+            failures.add(attempt.result.detail ?: "base=$baseUrl error")
+            if (index + 1 < candidates.size) {
+                AppLog.w(
+                    TAG,
+                    "skipSegments retryable failure on base=$baseUrl, retry next=${candidates[index + 1]} " +
+                        "bvid=$bvid ${requestScopeLabel(cid)} detail=${attempt.result.detail.orEmpty()}",
+                )
+            }
         }
-        return fallback.result.annotate("retry_fallback_ip")
+        return FetchResult(state = FetchState.ERROR, detail = failures.joinToString("; "))
     }
 
     private suspend fun querySkipSegmentsOnce(baseUrl: String, bvid: String, cid: Long?, forceRefresh: Boolean): RequestAttempt {
@@ -239,42 +346,63 @@ object SponsorBlockApi {
             )
         }.fold(
             onSuccess = { response ->
-                RequestAttempt(
-                    result =
-                        when {
-                            response.code == 404 ->
+                when {
+                    response.code == 404 && isHtmlErrorBody(response.body) ->
+                        RequestAttempt(
+                            result =
+                                FetchResult(
+                                    state = FetchState.ERROR,
+                                    detail = "${requestDetail(cid = cid, baseUrl = baseUrl)} http_404_html",
+                                ),
+                            isRetryableFailure = true,
+                        )
+
+                    response.code == 404 ->
+                        RequestAttempt(
+                            result =
                                 FetchResult(
                                     state = FetchState.NOT_FOUND,
                                     detail = requestDetail(cid = cid, baseUrl = baseUrl),
-                                )
+                                ),
+                            isRetryableFailure = false,
+                        )
 
-                            !response.isSuccessful ->
+                    !response.isSuccessful ->
+                        RequestAttempt(
+                            result =
                                 FetchResult(
                                     state = FetchState.ERROR,
                                     detail = "${requestDetail(cid = cid, baseUrl = baseUrl)} http_${response.code}",
-                                )
+                                ),
+                            isRetryableFailure = isRetryableHttpCode(response.code),
+                        )
 
-                            else -> {
-                                runCatching { parseSkipSegments(response.body) }
-                                    .fold(
-                                        onSuccess = { parsed ->
+                    else ->
+                        runCatching { parseSkipSegments(response.body) }
+                            .fold(
+                                onSuccess = { parsed ->
+                                    RequestAttempt(
+                                        result =
                                             FetchResult(
                                                 state = FetchState.SUCCESS,
                                                 segments = parsed,
                                                 detail = requestDetail(cid = cid, baseUrl = baseUrl),
-                                            )
-                                        },
-                                        onFailure = { t ->
+                                            ),
+                                        isRetryableFailure = false,
+                                    )
+                                },
+                                onFailure = { t ->
+                                    RequestAttempt(
+                                        result =
                                             FetchResult(
                                                 state = FetchState.ERROR,
                                                 detail = "${requestDetail(cid = cid, baseUrl = baseUrl)} parse:${t.message.orEmpty()}",
-                                            )
-                                        },
+                                            ),
+                                        isRetryableFailure = true,
                                     )
-                            }
-                        },
-                    isNetworkFailure = false,
-                )
+                                },
+                            )
+                }
             },
             onFailure = { t ->
                 RequestAttempt(
@@ -283,7 +411,7 @@ object SponsorBlockApi {
                             state = FetchState.ERROR,
                             detail = "${requestDetail(cid = cid, baseUrl = baseUrl)} ${t.javaClass.simpleName}:${t.message.orEmpty()}",
                         ),
-                    isNetworkFailure = isRetryableNetworkFailure(t),
+                    isRetryableFailure = isRetryableNetworkFailure(t),
                 )
             },
         )
@@ -325,6 +453,15 @@ object SponsorBlockApi {
         }
 
     private fun isRetryableNetworkFailure(t: Throwable): Boolean = t is IOException
+
+    internal fun isRetryableHttpCode(code: Int): Boolean = code == 429 || code in 500..599
+
+    internal fun isHtmlErrorBody(body: String): Boolean {
+        val trimmed = body.trimStart()
+        if (trimmed.isEmpty()) return false
+        return trimmed.startsWith("<!doctype html", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true)
+    }
 
     internal fun sponsorBlockRequestHeaders(forceRefresh: Boolean = false): Map<String, String> =
         buildMap {

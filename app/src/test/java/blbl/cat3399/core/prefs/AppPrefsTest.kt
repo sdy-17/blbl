@@ -27,6 +27,15 @@ class AppPrefsTest {
     }
 
     @Test
+    fun resolvePlayerAutoSkipServerBaseUrl_should_migrate_retired_defaults_and_keep_custom_servers() {
+        assertEquals(AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL, AppPrefs.resolvePlayerAutoSkipServerBaseUrl(null))
+        assertEquals(AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL, AppPrefs.resolvePlayerAutoSkipServerBaseUrl("https://bsbsb.top/"))
+        assertEquals(AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL, AppPrefs.resolvePlayerAutoSkipServerBaseUrl("https://www.bsbsb.top"))
+        assertEquals(AppPrefs.DEFAULT_PLAYER_AUTO_SKIP_SERVER_BASE_URL, AppPrefs.resolvePlayerAutoSkipServerBaseUrl("http://154.222.28.109/"))
+        assertEquals("https://custom.example.com", AppPrefs.resolvePlayerAutoSkipServerBaseUrl("  https://custom.example.com/ "))
+    }
+
+    @Test
     fun normalizeLegacyDanmakuAreaCompat_should_map_legacy_fraction_steps_to_percent_steps() {
         assertEquals(0.2f, AppPrefs.normalizeLegacyDanmakuAreaCompat(1f / 6f), 0.0001f)
         assertEquals(0.3f, AppPrefs.normalizeLegacyDanmakuAreaCompat(0.25f), 0.0001f)
