@@ -46,6 +46,16 @@ object ImageUrl {
         return resized(url, suffix)
     }
 
+    /** Preserve original aspect ratio inside a 16:9 box so portrait covers are not cropped. */
+    fun coverContain(url: String?): String? {
+        val suffix = when (imageQuality()) {
+            "small" -> "@320w_180h.webp"
+            "large" -> "@640w_360h.webp"
+            else -> "@480w_270h.webp"
+        }
+        return resized(url, suffix)
+    }
+
     fun poster(url: String?): String? {
         val suffix = when (imageQuality()) {
             "small" -> "@240w_340h_1c.webp"

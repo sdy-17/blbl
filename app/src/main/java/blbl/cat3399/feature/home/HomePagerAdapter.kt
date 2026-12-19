@@ -5,6 +5,7 @@ import androidx.fragment.app.Fragment
 import androidx.viewpager2.adapter.FragmentStateAdapter
 import blbl.cat3399.R
 import blbl.cat3399.core.prefs.AppPrefs
+import blbl.cat3399.core.ui.OrderedVisibleTabs
 import blbl.cat3399.feature.video.VideoGridFragment
 
 data class HomeTabSpec(
@@ -34,13 +35,8 @@ object HomeTabs {
             HomeTabSpec(KEY_CINEMA, R.string.tab_cinema) { PgcRecommendGridFragment.newCinema() },
         )
 
-    fun visibleTabs(prefs: AppPrefs): List<HomeTabSpec> = filterVisible(all, prefs.mainHomeVisibleTabs)
-
-    private fun filterVisible(allTabs: List<HomeTabSpec>, selectedKeys: List<String>): List<HomeTabSpec> {
-        if (selectedKeys.isEmpty()) return allTabs
-        val selected = selectedKeys.toSet()
-        return allTabs.filter { it.key in selected }.ifEmpty { allTabs }
-    }
+    fun visibleTabs(prefs: AppPrefs): List<HomeTabSpec> =
+        OrderedVisibleTabs.resolve(all = all, selectedKeys = prefs.mainHomeVisibleTabs) { it.key }
 }
 
 class HomePagerAdapter(

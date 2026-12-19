@@ -1,5 +1,7 @@
 package blbl.cat3399.core.model
 
+import org.json.JSONObject
+
 data class VideoCard(
     val bvid: String,
     val cid: Long?,
@@ -18,6 +20,7 @@ data class VideoCard(
     val pubDate: Long?,
     val pubDateText: String?,
     val isChargingArc: Boolean = false,
+    val isPortrait: Boolean = false,
     // Optional overlay text rendered on the cover (bottom-left). Used by PGC episode cards.
     val coverLeftBottomText: String? = null,
     // Optional access badge rendered on the cover (top-right). Used by PGC ("大会员"/"限免"/"付费") etc.
@@ -40,4 +43,24 @@ data class VideoCard(
             cid != null && cid > 0 -> "cid:$cid"
             else -> "title:${title.hashCode()}"
         }
+
+    companion object {
+        fun isPortraitDimension(width: Int, height: Int, rotate: Int = 0): Boolean {
+            if (width <= 0 || height <= 0) return false
+            val swapped = rotate == 1 || (rotate % 180) != 0
+            val effectiveW = if (swapped) height else width
+            val effectiveH = if (swapped) width else height
+            return effectiveH > effectiveW
+        }
+
+        fun isPortraitDimensionJson(obj: JSONObject?): Boolean {
+            if (obj == null) return false
+            val dim = obj.optJSONObject("dimension") ?: obj
+            return isPortraitDimension(
+                width = dim.optInt("width", 0),
+                height = dim.optInt("height", 0),
+                rotate = dim.optInt("rotate", 0),
+            )
+        }
+    }
 }

@@ -826,43 +826,47 @@ class SettingsInteractionHandler(
             }
 
             SettingId.MainHomeVisibleTabs -> {
-                showVisibleTabsDialog(
+                showOrderedVisibleTabsDialog(
                     sectionIndex = state.currentSectionIndex,
                     focusId = entry.id,
-                    title = "主页显示页面",
+                    title = "主页顶部标签设置",
                     options = HomeTabs.all.map { it.key to activity.getString(it.titleRes) },
-                    selectedKeys = prefs.mainHomeVisibleTabs,
-                ) { prefs.mainHomeVisibleTabs = it }
+                    loadSelectedKeys = { prefs.mainHomeVisibleTabs },
+                    saveSelectedKeys = { prefs.mainHomeVisibleTabs = it },
+                )
             }
 
             SettingId.MainCategoryVisibleTabs -> {
-                showVisibleTabsDialog(
+                showOrderedVisibleTabsDialog(
                     sectionIndex = state.currentSectionIndex,
                     focusId = entry.id,
                     title = "分类页显示页面",
                     options = CategoryZones.defaultZones.map { CategoryZones.stableKeyFor(it) to it.title },
-                    selectedKeys = prefs.mainCategoryVisibleTabs,
-                ) { prefs.mainCategoryVisibleTabs = it }
+                    loadSelectedKeys = { prefs.mainCategoryVisibleTabs },
+                    saveSelectedKeys = { prefs.mainCategoryVisibleTabs = it },
+                )
             }
 
             SettingId.MainLiveVisibleTabs -> {
-                showVisibleTabsDialog(
+                showOrderedVisibleTabsDialog(
                     sectionIndex = state.currentSectionIndex,
                     focusId = entry.id,
                     title = "直播页显示页面",
                     options = LiveFragment.LiveTabs.all.map { it.key to it.title },
-                    selectedKeys = prefs.mainLiveVisibleTabs,
-                ) { prefs.mainLiveVisibleTabs = it }
+                    loadSelectedKeys = { prefs.mainLiveVisibleTabs },
+                    saveSelectedKeys = { prefs.mainLiveVisibleTabs = it },
+                )
             }
 
             SettingId.MainMyVisibleTabs -> {
-                showVisibleTabsDialog(
+                showOrderedVisibleTabsDialog(
                     sectionIndex = state.currentSectionIndex,
                     focusId = entry.id,
                     title = "我的页显示页面",
                     options = MyTabs.all.map { it.key to activity.getString(it.titleRes) },
-                    selectedKeys = prefs.mainMyVisibleTabs,
-                ) { prefs.mainMyVisibleTabs = it }
+                    loadSelectedKeys = { prefs.mainMyVisibleTabs },
+                    saveSelectedKeys = { prefs.mainMyVisibleTabs = it },
+                )
             }
 
             SettingId.UiScaleFactor -> {
@@ -1471,6 +1475,25 @@ class SettingsInteractionHandler(
                 renderer.refreshSection(entry.id)
             }
 
+            SettingId.PlayerPersistentOnlineCountEnabled -> {
+                prefs.playerPersistentOnlineCountEnabled = !prefs.playerPersistentOnlineCountEnabled
+                renderer.refreshSection(entry.id)
+            }
+
+            SettingId.PlayerVideoResizeMode -> {
+                val options = blbl.cat3399.feature.player.PlayerVideoResizeMode.entries
+                val current = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode)
+                showChoiceDialog(
+                    title = "默认画面比例",
+                    items = options.map { it.label },
+                    current = current.label,
+                ) { selected ->
+                    val picked = options.firstOrNull { it.label == selected } ?: blbl.cat3399.feature.player.PlayerVideoResizeMode.FIT
+                    prefs.playerVideoResizeMode = picked.prefValue
+                    renderer.refreshSection(entry.id)
+                }
+            }
+
             SettingId.PlayerTouchGesturesEnabled -> {
                 prefs.playerTouchGesturesEnabled = !prefs.playerTouchGesturesEnabled
                 renderer.refreshSection(entry.id)
@@ -1586,6 +1609,26 @@ class SettingsInteractionHandler(
         ) { _, label ->
             onPicked(label)
         }
+    }
+
+    private fun showOrderedVisibleTabsDialog(
+        sectionIndex: Int,
+        focusId: SettingId,
+        title: String,
+        options: List<Pair<String, String>>,
+        loadSelectedKeys: () -> List<String>,
+        saveSelectedKeys: (List<String>) -> Unit,
+    ) {
+        blbl.cat3399.core.ui.OrderedVisibleTabs.showManagerDialog(
+            context = activity,
+            title = title,
+            options = options,
+            loadSelectedKeys = loadSelectedKeys,
+            saveSelectedKeys = saveSelectedKeys,
+            onDismiss = {
+                renderer.showSection(sectionIndex, focusId = focusId)
+            },
+        )
     }
 
     private fun showVisibleTabsDialog(

@@ -52,10 +52,9 @@ object CategoryZones {
 
     fun stableKeyFor(zone: Zone): String = zone.rid?.let { KEY_ZONE_PREFIX + it } ?: KEY_ALL
 
-    fun visibleZones(prefs: AppPrefs): List<Zone> {
-        val selectedKeys = prefs.mainCategoryVisibleTabs
-        if (selectedKeys.isEmpty()) return defaultZones
-        val selected = selectedKeys.toSet()
-        return defaultZones.filter { stableKeyFor(it) in selected }.ifEmpty { defaultZones }
-    }
+    fun visibleZones(prefs: AppPrefs): List<Zone> =
+        blbl.cat3399.core.ui.OrderedVisibleTabs.resolve(
+            all = defaultZones,
+            selectedKeys = prefs.mainCategoryVisibleTabs,
+        ) { stableKeyFor(it) }
 }

@@ -39,6 +39,7 @@ internal object PlayerSettingKeys {
     const val AUDIO_TRACK = "audio_track"
     const val CODEC = "codec"
     const val PLAYBACK_SPEED = "playback_speed"
+    const val VIDEO_RESIZE_MODE = "video_resize_mode"
     const val AUDIO_BALANCE = "audio_balance"
     const val AUDIO_ONLY = "audio_only"
     const val AI_SUMMARY = "ai_summary"
@@ -86,6 +87,7 @@ internal object PlayerSettingKeys {
     const val DEBUG_INFO = "debug_info"
     const val PERSISTENT_BOTTOM_PROGRESS = "persistent_bottom_progress"
     const val PERSISTENT_CLOCK = "persistent_clock"
+    const val PERSISTENT_ONLINE_COUNT = "persistent_online_count"
 }
 
 internal enum class PlayerSettingsMenu {
@@ -509,6 +511,15 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
             refreshSettingsPanel()
         }
 
+        PlayerSettingKeys.PERSISTENT_ONLINE_COUNT -> {
+            val appPrefs = BiliClient.prefs
+            appPrefs.playerPersistentOnlineCountEnabled = !appPrefs.playerPersistentOnlineCountEnabled
+            updatePersistentOnlineCountUi()
+            refreshSettingsPanel()
+        }
+
+        PlayerSettingKeys.VIDEO_RESIZE_MODE -> showVideoResizeModeDialog()
+
         else -> AppToast.show(this, "暂未实现：${item.title}")
     }
 }
@@ -595,6 +606,11 @@ private fun PlayerActivity.buildRootSettingsItems(
         settingItem(PlayerSettingKeys.AUDIO_TRACK, "音质", audioSubtitle()),
         settingItem(PlayerSettingKeys.CODEC, "视频编码", session.preferCodec),
         settingItem(PlayerSettingKeys.PLAYBACK_SPEED, "播放速度", String.format(Locale.US, "%.2fx", session.playbackSpeed)),
+        settingItem(
+            PlayerSettingKeys.VIDEO_RESIZE_MODE,
+            "画面比例",
+            PlayerVideoResizeMode.fromPrefValue(BiliClient.prefs.playerVideoResizeMode).label,
+        ),
         settingItem(PlayerSettingKeys.PLAYBACK_MODE, "播放模式", playbackModeSubtitle()),
         settingItem(PlayerSettingKeys.AB_LOOP, "A-B 片段循环", timeline.loop.status()),
         settingItem(PlayerSettingKeys.JUMP_TO, "跳到指定时间", "时 · 分 · 秒"),
@@ -621,6 +637,11 @@ private fun PlayerActivity.buildRootSettingsItems(
             PlayerSettingKeys.PERSISTENT_CLOCK,
             "常驻时间显示",
             BiliClient.prefs.playerPersistentClockEnabled.switchText(),
+        ),
+        settingItem(
+            PlayerSettingKeys.PERSISTENT_ONLINE_COUNT,
+            "常驻观看人数",
+            BiliClient.prefs.playerPersistentOnlineCountEnabled.switchText(),
         ),
         settingItem(PlayerSettingKeys.PLAYER_ENGINE, "播放器内核", playerEngineSubtitle()),
         settingItem(PlayerSettingKeys.DEBUG_INFO, "调试信息", session.debugEnabled.switchText()),
@@ -940,6 +961,22 @@ internal fun PlayerActivity.showSpeedDialog() {
             syncToGlobal = { playerSpeed = it },
             afterApplied = { player?.setPlaybackSpeed(it) },
         )
+    }
+}
+
+internal fun PlayerActivity.showVideoResizeModeDialog() {
+    val options = PlayerVideoResizeMode.entries
+    val current = PlayerVideoResizeMode.fromPrefValue(BiliClient.prefs.playerVideoResizeMode)
+    val checked = options.indexOf(current).coerceAtLeast(0)
+    showSettingsChoiceDialog(
+        title = "画面比例",
+        options = options,
+        checkedIndex = checked,
+        label = { it.label },
+    ) { chosen ->
+        BiliClient.prefs.playerVideoResizeMode = chosen.prefValue
+        applyVideoDisplayLayout()
+        refreshSettingsPanel()
     }
 }
 

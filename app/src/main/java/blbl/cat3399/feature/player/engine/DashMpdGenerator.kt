@@ -2,6 +2,7 @@ package blbl.cat3399.feature.player.engine
 
 import blbl.cat3399.feature.player.DashTrackInfo
 import blbl.cat3399.feature.player.Playable
+import blbl.cat3399.feature.player.normalizeDashSar
 
 internal object DashMpdGenerator {
     fun buildAdaptiveOnDemandMpd(
@@ -145,6 +146,9 @@ internal object DashMpdGenerator {
         }
         track.frameRate?.trim()?.takeIf { it.isNotBlank() }?.let { fr ->
             append(" frameRate=\"").append(xmlEscapeAttr(fr)).append("\"")
+        }
+        normalizeDashSar(track.sar)?.let { sar ->
+            append(" sar=\"").append(xmlEscapeAttr(sar)).append("\"")
         }
         append(">\n")
 

@@ -924,6 +924,14 @@ internal object VideoApi {
         val durationSec = obj.optInt("duration", BiliApi.parseDuration(obj.optString("duration_text", "0:00"))).coerceAtLeast(0)
         val rawProgressSec = obj.optLong("progress")
         val progressFinished = rawProgressSec < 0 || (durationSec > 0 && rawProgressSec >= durationSec.toLong())
+        val dim = obj.optJSONObject("dimension")
+        val isPortrait =
+            dim != null &&
+                VideoCard.isPortraitDimension(
+                    width = dim.optInt("width", 0),
+                    height = dim.optInt("height", 0),
+                    rotate = dim.optInt("rotate", 0),
+                )
         return VideoCard(
             bvid = bvid,
             cid = obj.optLong("cid").takeIf { it > 0 },
@@ -942,6 +950,7 @@ internal object VideoApi {
                     ?: stat?.optLong("dm")?.takeIf { it > 0 },
             pubDate = obj.optLong("pubdate").takeIf { it > 0 },
             pubDateText = null,
+            isPortrait = isPortrait,
             progressSec = rawProgressSec.takeIf { it > 0 && !progressFinished },
             progressFinished = progressFinished,
             trackId = obj.optString("track_id", obj.optString("trackid", "")).trim().takeIf { it.isNotBlank() },

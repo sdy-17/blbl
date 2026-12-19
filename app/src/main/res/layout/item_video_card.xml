@@ -72,6 +72,29 @@
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toTopOf="parent" />
 
+            <TextView
+                android:id="@+id/tv_portrait_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="@dimen/video_card_text_margin"
+                android:background="@drawable/media_time_chip"
+                android:gravity="center"
+                android:paddingStart="@dimen/video_card_duration_padding_h"
+                android:paddingEnd="@dimen/video_card_duration_padding_h"
+                android:paddingTop="@dimen/video_card_duration_padding_v"
+                android:paddingBottom="@dimen/video_card_duration_padding_v"
+                android:shadowColor="#CC000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                android:text="@string/badge_portrait"
+                android:textColor="@color/blbl_text_on_media"
+                android:textSize="@dimen/video_card_duration_text_size"
+                android:textStyle="bold"
+                android:visibility="gone"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent" />
+
             <ViewStub
                 android:id="@+id/stub_actions"
                 android:layout_width="0dp"

@@ -3,6 +3,7 @@
     <string name="app_name">BiliDeck</string>
     <string name="bilideck_description">第三方哔哩哔哩大屏客户端</string>
     <string name="badge_charging">充电</string>
+    <string name="badge_portrait">竖屏</string>
     <string name="tab_recommend">推荐</string>
     <string name="tab_bangumi">番剧</string>
     <string name="tab_cinema">影视</string>

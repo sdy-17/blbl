@@ -86,6 +86,8 @@ enum class SettingId(
     PlayerTogglePlayStateShowOsd("player_toggle_play_state_show_osd"),
     PlayerPersistentBottomProgressEnabled("player_persistent_bottom_progress_enabled"),
     PlayerPersistentClockEnabled("player_persistent_clock_enabled"),
+    PlayerPersistentOnlineCountEnabled("player_persistent_online_count_enabled"),
+    PlayerVideoResizeMode("player_video_resize_mode"),
     PlayerTouchGesturesEnabled("player_touch_gestures_enabled"),
     PlayerVideoShotPreviewSize("player_videoshot_preview_size"),
 

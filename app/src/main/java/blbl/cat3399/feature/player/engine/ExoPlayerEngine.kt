@@ -46,6 +46,7 @@ import blbl.cat3399.feature.player.CdnFailoverState
 import blbl.cat3399.feature.player.CdnHostPreference
 import blbl.cat3399.feature.player.DebugStreamKind
 import blbl.cat3399.feature.player.Playable
+import blbl.cat3399.feature.player.resolveEffectiveVideoDimensions
 import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -107,6 +108,7 @@ internal class ExoPlayerEngine(
         ExoPlayer.Builder(context, BlblRenderersFactory(context.applicationContext, volumeBalanceProcessor))
             .setLoadControl(loadControl)
             .setTrackSelector(trackSelector)
+            .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .build()
 
@@ -248,7 +250,14 @@ internal class ExoPlayerEngine(
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    listeners.forEach { it.onVideoSizeChanged(videoSize.width, videoSize.height) }
+                    val (displayW, displayH) =
+                        resolveEffectiveVideoDimensions(
+                            width = videoSize.width,
+                            height = videoSize.height,
+                            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+                            unappliedRotationDegrees = videoSize.unappliedRotationDegrees,
+                        )
+                    listeners.forEach { it.onVideoSizeChanged(displayW, displayH) }
                 }
 
                 override fun onTracksChanged(tracks: Tracks) {

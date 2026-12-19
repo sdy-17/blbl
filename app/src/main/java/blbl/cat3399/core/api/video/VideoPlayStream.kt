@@ -102,6 +102,7 @@ data class VideoTrackInfo(
     val height: Int?,
     val frameRate: String?,
     val segmentBase: VideoSegmentBase?,
+    val sar: String? = null,
 )
 
 data class VideoSegmentBase(

@@ -93,6 +93,7 @@ internal data class DashTrackInfo(
     val height: Int?,
     val frameRate: String?,
     val segmentBase: DashSegmentBase?,
+    val sar: String? = null,
 )
 
 internal data class PlaybackConstraints(

@@ -139,14 +139,37 @@ class HomeFragment : Fragment(), VideoGridTabSwitchFocusHost, BackPressHandler {
             }
             val tabStrip = tabLayout.getChildAt(0) as? ViewGroup ?: return@postIfAlive
             for (i in 0 until tabStrip.childCount) {
-                tabStrip.getChildAt(i).setOnKeyListener { _, keyCode, event ->
+                val tabView = tabStrip.getChildAt(i)
+                tabView.setOnKeyListener { _, keyCode, event ->
                     if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                         return@setOnKeyListener requestPageFocus { it.requestFocusPrimaryItemFromTab() }
                     }
                     false
                 }
+                tabView.setOnLongClickListener {
+                    openHomeTabConfigDialog()
+                    true
+                }
             }
         }
+    }
+
+    private fun openHomeTabConfigDialog() {
+        val ctx = context ?: return
+        val prefs = BiliClient.prefs
+        blbl.cat3399.core.ui.OrderedVisibleTabs.showManagerDialog(
+            context = ctx,
+            title = "主页顶部标签设置",
+            options = HomeTabs.all.map { it.key to getString(it.titleRes) },
+            loadSelectedKeys = { prefs.mainHomeVisibleTabs },
+            saveSelectedKeys = { prefs.mainHomeVisibleTabs = it },
+            onDismiss = {
+                if (_binding != null && isAdded) {
+                    setTabs(HomeTabs.visibleTabs(prefs))
+                    focusSelectedTab()
+                }
+            },
+        )
     }
 
     override fun handleBackPressed(): Boolean {

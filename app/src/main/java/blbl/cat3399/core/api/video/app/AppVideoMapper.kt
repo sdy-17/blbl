@@ -191,6 +191,11 @@ internal class AppVideoMapper(
         val durationSec =
             playerArgs.optInt("duration", 0).takeIf { it > 0 }
                 ?: parseDurationText(obj.optString("cover_right_text", ""))
+        val uriStr = obj.optString("uri", "")
+        val isPortrait =
+            VideoCard.isPortraitDimensionJson(playerArgs.optJSONObject("dimension")) ||
+                VideoCard.isPortraitDimensionJson(obj.optJSONObject("dimension")) ||
+                isPortraitFromAppUri(uriStr)
         return VideoCard(
             bvid = "",
             cid = cid,
@@ -205,9 +210,18 @@ internal class AppVideoMapper(
             danmaku = parseCountText(obj.optString("cover_left_text_2", "")),
             pubDate = null,
             pubDateText = null,
+            isPortrait = isPortrait,
             trackId = obj.optString("track_id", obj.optString("trackid", "")).trim().takeIf { it.isNotBlank() }
                 ?: obj.optInt("idx", -1).takeIf { it >= 0 }?.let { "app-idx:$it" },
         )
+    }
+
+    private fun isPortraitFromAppUri(uri: String): Boolean {
+        if (uri.isBlank()) return false
+        val w = Regex("[?&]player_width=(\\d+)").find(uri)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val h = Regex("[?&]player_height=(\\d+)").find(uri)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val rot = Regex("[?&]player_rotate=(\\d+)").find(uri)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return VideoCard.isPortraitDimension(width = w, height = h, rotate = rot)
     }
 
     private fun ugcVideoTrack(stream: UgcStream): VideoTrack? {

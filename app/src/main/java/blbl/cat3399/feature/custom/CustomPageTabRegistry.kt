@@ -44,6 +44,9 @@ object CustomPageTabRegistry {
 
     const val TYPE_HOME_RECOMMEND = "home_recommend"
     const val TYPE_HOME_POPULAR = "home_popular"
+    const val TYPE_HOME_WEEKLY = "home_weekly"
+    const val TYPE_HOME_PRECIOUS = "home_precious"
+    const val TYPE_HOME_RANKING = "home_ranking"
     const val TYPE_HOME_BANGUMI = "home_bangumi"
     const val TYPE_HOME_CINEMA = "home_cinema"
     const val TYPE_CATEGORY_ALL = "category_all"
@@ -235,6 +238,9 @@ object CustomPageTabRegistry {
         return buildList {
             add(CustomPageTabConfig(sourceType = TYPE_HOME_RECOMMEND))
             add(CustomPageTabConfig(sourceType = TYPE_HOME_POPULAR))
+            add(CustomPageTabConfig(sourceType = TYPE_HOME_WEEKLY))
+            add(CustomPageTabConfig(sourceType = TYPE_HOME_PRECIOUS))
+            add(CustomPageTabConfig(sourceType = TYPE_HOME_RANKING))
             add(CustomPageTabConfig(sourceType = TYPE_HOME_BANGUMI))
             add(CustomPageTabConfig(sourceType = TYPE_HOME_CINEMA))
             add(CustomPageTabConfig(sourceType = TYPE_CATEGORY_ALL))
@@ -277,6 +283,36 @@ object CustomPageTabRegistry {
                     groupKey = GROUP_RECOMMEND,
                     itemOrder = 20,
                     createFragment = { VideoGridFragment.newPopular() },
+                )
+
+            TYPE_HOME_WEEKLY ->
+                Descriptor(
+                    stableKey = TYPE_HOME_WEEKLY,
+                    managerLabel = "推荐-每周必看",
+                    tabTitle = "每周必看",
+                    groupKey = GROUP_RECOMMEND,
+                    itemOrder = 22,
+                    createFragment = { VideoGridFragment.newPopularWeekly() },
+                )
+
+            TYPE_HOME_PRECIOUS ->
+                Descriptor(
+                    stableKey = TYPE_HOME_PRECIOUS,
+                    managerLabel = "推荐-入站必刷",
+                    tabTitle = "入站必刷",
+                    groupKey = GROUP_RECOMMEND,
+                    itemOrder = 24,
+                    createFragment = { VideoGridFragment.newPopularPrecious() },
+                )
+
+            TYPE_HOME_RANKING ->
+                Descriptor(
+                    stableKey = TYPE_HOME_RANKING,
+                    managerLabel = "推荐-全站总榜",
+                    tabTitle = "全站总榜",
+                    groupKey = GROUP_RECOMMEND,
+                    itemOrder = 26,
+                    createFragment = { VideoGridFragment.newPopularRanking() },
                 )
 
             TYPE_HOME_BANGUMI ->

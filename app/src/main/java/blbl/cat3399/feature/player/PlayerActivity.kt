@@ -227,6 +227,9 @@ class PlayerActivity : BaseActivity() {
     internal var currentBvid: String = ""
     internal var currentCid: Long = -1L
     internal var currentVideoIsPortrait: Boolean? = null
+    internal var currentVideoHintDimension: blbl.cat3399.core.api.video.VideoDimension? = null
+    internal var currentOnlineCountText: String? = null
+    internal var onlineCountRefreshJob: Job? = null
     internal var seamlessQualitySwitchDisabledForPlayback: Boolean = false
     internal var pendingResolutionSuccessHintQn: Int? = null
     internal var currentEpId: Long? = null
@@ -1080,14 +1083,26 @@ class PlayerActivity : BaseActivity() {
                 }
 
                 override fun onVideoSizeChanged(width: Int, height: Int) {
-                    if (width <= 0 || height <= 0) return
-                    currentVideoContentWidth = width
-                    currentVideoContentHeight = height
-                    debug.videoInputWidth = width
-                    debug.videoInputHeight = height
-                    binding.videoShotPreview.setContentAspectRatio(width, height)
-                    if (engine.kind != PlayerEngineKind.IjkPlayer) return
-                    binding.ijkAspect.setAspectRatio(width.toFloat() / height.toFloat())
+                    val hint = currentVideoHintDimension
+                    val (displayW, displayH) =
+                        resolveEffectiveVideoDimensions(
+                            width = width,
+                            height = height,
+                            hintWidth = hint?.width ?: 0,
+                            hintHeight = hint?.height ?: 0,
+                            hintRotate = hint?.rotate ?: 0,
+                        )
+                    if (displayW <= 0 || displayH <= 0) return
+                    currentVideoContentWidth = displayW
+                    currentVideoContentHeight = displayH
+                    debug.videoInputWidth = displayW
+                    debug.videoInputHeight = displayH
+                    if (currentVideoIsPortrait == null) {
+                        currentVideoIsPortrait = displayH > displayW
+                        updatePortraitTagUi()
+                    }
+                    binding.videoShotPreview.setContentAspectRatio(displayW, displayH)
+                    applyVideoDisplayLayout()
                 }
 
                 override fun onVideoTrackChanged(qn: Int, codecid: Int) {
@@ -1230,7 +1245,83 @@ class PlayerActivity : BaseActivity() {
             return
         }
         if (token == autoResumeToken && bvid == currentBvid && cid == currentCid) {
+            currentOnlineCountText = countText
             binding.tvOnline.text = getString(R.string.player_online_count, countText)
+            updatePersistentOnlineCountUi()
+        }
+    }
+
+    internal fun startOnlineWatchingRefreshLoop(bvid: String, cid: Long, token: Int) {
+        onlineCountRefreshJob?.cancel()
+        onlineCountRefreshJob =
+            lifecycleScope.launch {
+                requestOnlineWatchingText(bvid = bvid, cid = cid, token = token)
+                while (isActive && token == autoResumeToken && bvid == currentBvid && cid == currentCid && !isFinishing && !isDestroyed) {
+                    delay(ONLINE_COUNT_REFRESH_INTERVAL_MS)
+                    if (token != autoResumeToken || bvid != currentBvid || cid != currentCid) break
+                    if (player?.isPlaying != true || audioOnlyController.screenBlanked) continue
+                    requestOnlineWatchingText(bvid = bvid, cid = cid, token = token)
+                }
+            }
+    }
+
+    internal fun updatePortraitTagUi() {
+        if (!::binding.isInitialized) return
+        binding.tvPortraitTag.visibility = if (currentVideoIsPortrait == true) View.VISIBLE else View.GONE
+    }
+
+    internal fun updatePersistentOnlineCountUi() {
+        if (!::binding.isInitialized) return
+        val countText = currentOnlineCountText?.trim()?.takeIf { it.isNotBlank() && it != "-" }
+        val show =
+            BiliClient.prefs.playerPersistentOnlineCountEnabled &&
+                countText != null &&
+                !isTopBarContentVisible() &&
+                !isOverlayPanelVisible() &&
+                !audioOnlyController.screenBlanked
+        binding.tvPersistentOnline.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        binding.tvPersistentOnline.text = getString(R.string.player_online_count, countText)
+        val lp = binding.tvPersistentOnline.layoutParams as? android.view.ViewGroup.MarginLayoutParams ?: return
+        val density = resources.displayMetrics.density
+        val desiredTop =
+            if (BiliClient.prefs.playerPersistentClockEnabled) {
+                (58f * density).roundToInt()
+            } else {
+                (16f * density).roundToInt()
+            }
+        if (lp.topMargin != desiredTop) {
+            lp.topMargin = desiredTop
+            binding.tvPersistentOnline.layoutParams = lp
+        }
+    }
+
+    internal fun applyVideoDisplayLayout() {
+        if (!::binding.isInitialized) return
+        val resizeMode = PlayerVideoResizeMode.fromPrefValue(BiliClient.prefs.playerVideoResizeMode)
+        binding.playerView.resizeMode = resizeMode.aspectResizeMode
+        binding.ijkAspect.setResizeMode(resizeMode.aspectResizeMode)
+        val hint = currentVideoHintDimension
+        val (displayW, displayH) =
+            resolveEffectiveVideoDimensions(
+                width = currentVideoContentWidth ?: 0,
+                height = currentVideoContentHeight ?: 0,
+                hintWidth = hint?.width ?: 0,
+                hintHeight = hint?.height ?: 0,
+                hintRotate = hint?.rotate ?: 0,
+            )
+        val ratio = computeDisplayAspectRatio(displayW, displayH)
+        if (ratio <= 0f) return
+        if (player?.kind == PlayerEngineKind.IjkPlayer) {
+            binding.ijkAspect.setAspectRatio(ratio)
+            binding.ijkAspect.requestLayout()
+        } else {
+            val contentFrame = binding.playerView.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+            if (contentFrame != null) {
+                contentFrame.setResizeMode(resizeMode.aspectResizeMode)
+                contentFrame.setAspectRatio(ratio)
+                contentFrame.requestLayout()
+            }
         }
     }
 
@@ -2047,6 +2138,8 @@ class PlayerActivity : BaseActivity() {
         sponsorSubmitUploadJob?.cancel()
         startupEnhancementJob?.cancel()
         startupEnhancementJob = null
+        onlineCountRefreshJob?.cancel()
+        onlineCountRefreshJob = null
         subtitleLoadJob?.cancel()
         subtitleLoadJob = null
         releaseTouchGestures()
@@ -2944,6 +3037,7 @@ class PlayerActivity : BaseActivity() {
                         indexRange = segment.indexRange,
                     )
                 },
+            sar = info.sar,
         )
 
     private fun dashAudioKindOf(kind: VideoAudioKind): DashAudioKind =
@@ -3820,6 +3914,7 @@ class PlayerActivity : BaseActivity() {
         private const val PLAYURL_AUTO_REFRESH_FALLBACK_DELAY_MS = 55 * 60_000L
         private const val PLAYURL_AUTO_REFRESH_FALLBACK_MIN_DURATION_MS = 60 * 60_000L
         private const val PLAYURL_AUTO_REFRESH_MIN_RELOAD_INTERVAL_MS = 30_000L
+        private const val ONLINE_COUNT_REFRESH_INTERVAL_MS = 30_000L
     }
 
     private fun applyRenderForEngine(engine: BlblPlayerEngine, prefs: AppPrefs) {
@@ -3831,8 +3926,10 @@ class PlayerActivity : BaseActivity() {
         ijkTextureSurface = null
         engine.setVideoSurface(null)
 
+        val resizeMode = PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode)
         val exo = (engine as? ExoPlayerEngine)?.exoPlayer
         if (engine.kind == PlayerEngineKind.ExoPlayer) {
+            binding.playerView.resizeMode = resizeMode.aspectResizeMode
             binding.playerView.player = exo
             return
         }
@@ -3840,7 +3937,7 @@ class PlayerActivity : BaseActivity() {
         // IJK mode: render via our own Surface/Texture.
         binding.playerView.player = null
         binding.ijkAspect.visibility = View.VISIBLE
-        binding.ijkAspect.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+        binding.ijkAspect.setResizeMode(resizeMode.aspectResizeMode)
         binding.ijkAspect.setAspectRatio(0f)
 
         val renderView: View =

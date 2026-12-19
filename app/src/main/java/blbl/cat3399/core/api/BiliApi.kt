@@ -241,6 +241,7 @@ object BiliApi {
         val liveStatus: Int,
         val areaName: String?,
         val parentAreaName: String?,
+        val online: Long = 0L,
     )
 
     data class LivePlayUrl(
@@ -533,6 +534,7 @@ object BiliApi {
             danmaku = null,
             pubDate = null,
             pubDateText = subtitle,
+            isPortrait = VideoCard.isPortraitDimensionJson(obj.optJSONObject("dimension")),
             progressSec = progressSec,
             progressFinished = progressFinished,
         )
@@ -767,6 +769,7 @@ object BiliApi {
                             danmaku = cnt.optLong("danmaku").takeIf { it > 0 },
                             pubDate = obj.optLong("pubdate").takeIf { it > 0 },
                             pubDateText = favTime?.let { "收藏于：${Format.timeText(it)}" },
+                            isPortrait = VideoCard.isPortraitDimensionJson(obj.optJSONObject("dimension")),
                         ),
                     )
                 }
@@ -1546,6 +1549,7 @@ object BiliApi {
                     pubDate = created,
                     pubDateText = null,
                     isChargingArc = isChargingArc,
+                    isPortrait = VideoCard.isPortraitDimensionJson(obj.optJSONObject("dimension")),
                     trackId = obj.optString("track_id", obj.optString("trackid", "")).trim().takeIf { it.isNotBlank() },
                 ),
             )
@@ -1734,6 +1738,9 @@ object BiliApi {
                         pubDate = pubDate,
                         pubDateText = null,
                         isChargingArc = isChargingArc,
+                        isPortrait =
+                            VideoCard.isPortraitDimensionJson(archive.optJSONObject("dimension")) ||
+                                archive.optJSONObject("badge")?.optString("text", "")?.trim() == "竖屏",
                         trackId = trackId,
                     ),
                 )

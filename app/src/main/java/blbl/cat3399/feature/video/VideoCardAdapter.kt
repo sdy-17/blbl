@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.MarginLayoutParams
+import android.widget.ImageView
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.R
@@ -353,6 +354,7 @@ class VideoCardAdapter(
             label.isVisible = order != null
             label.text = order?.toString()
             label.contentDescription = order?.let { label.context.getString(R.string.feed_number, it) }
+            binding.tvPortraitBadge.isVisible = order == null && boundItem?.isPortrait == true
         }
 
         fun updateActionSelection(item: VideoCard, overlay: ActionOverlayUi): Boolean {
@@ -446,7 +448,18 @@ class VideoCardAdapter(
                     } else {
                         ""
                     }
-            ImageLoader.loadInto(binding.ivCover, ImageUrl.cover(item.coverUrl))
+            binding.tvPortraitBadge.isVisible = item.isPortrait && !hasPickNumber
+            val desiredScaleType = if (item.isPortrait) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            if (binding.ivCover.scaleType != desiredScaleType) {
+                binding.ivCover.scaleType = desiredScaleType
+            }
+            if (item.isPortrait) {
+                binding.clCover.setBackgroundColor(0xFF141820.toInt())
+            } else {
+                binding.clCover.background = null
+            }
+            val coverUrl = if (item.isPortrait) ImageUrl.coverContain(item.coverUrl) else ImageUrl.cover(item.coverUrl)
+            ImageLoader.loadInto(binding.ivCover, coverUrl)
 
             bindActionOverlay(item, overlayUi)
         }
@@ -511,6 +524,7 @@ class VideoCardAdapter(
                 controls?.panel?.root?.isVisible = false
                 binding.tvTitle.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
                 binding.tvTitle.text = item.title
+                binding.tvPortraitBadge.isVisible = item.isPortrait && !hasPickNumber
                 bindCoverMetadata(item)
                 return
             }
@@ -521,6 +535,7 @@ class VideoCardAdapter(
             binding.tvProgressTime.isVisible = false
             binding.progressWatch.isVisible = false
             binding.tvCoverLeftBottom.isVisible = false
+            binding.tvPortraitBadge.isVisible = false
             val actions = controls ?: ActionControls().also { controls = it }
             actions.panel.root.isVisible = true
             overlayUi.actions.forEachIndexed { index, action ->

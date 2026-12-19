@@ -155,7 +155,7 @@ private fun PlayerActivity.startPostFirstFrameEnhancements(
                 }
                 // Nonessential requests should not compete with the manifest or the first segment.
                 maybeWarmUpAutoNextTarget()
-                launch { requestOnlineWatchingText(bvid, cid, playbackToken) }
+                startOnlineWatchingRefreshLoop(bvid, cid, playbackToken)
                 val currentTimeline = timeline
                 trace?.log("enhance:start")
                 launch {
@@ -406,6 +406,12 @@ internal fun PlayerActivity.startPlayback(
             ?: parseBangumiSeasonIdFromSource(pageListSource)
     currentCid = -1L
     currentVideoIsPortrait = null
+    currentVideoHintDimension = null
+    currentOnlineCountText = null
+    onlineCountRefreshJob?.cancel()
+    onlineCountRefreshJob = null
+    updatePortraitTagUi()
+    updatePersistentOnlineCountUi()
     if (isPgcLikePlayback()) {
         session = session.copy(preferredQn = BiliClient.prefs.playerPreferredQnPgc, targetQn = 0)
     }
@@ -1251,6 +1257,9 @@ internal fun PlayerActivity.applyPerVideoPreferredQn(detail: VideoDetail, cid: L
 
     val isPortraitVideo = (effectiveW > 0 && effectiveH > 0 && effectiveH > effectiveW)
     currentVideoIsPortrait = isPortraitVideo
+    currentVideoHintDimension = dim
+    updatePortraitTagUi()
+    applyVideoDisplayLayout()
     val preferredQn =
         when {
             isPgcLikePlayback() -> prefs.playerPreferredQnPgc

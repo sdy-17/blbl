@@ -296,6 +296,7 @@ object BiliExtrasApi {
                     pubDate = item.optLong("pubdate", 0L).takeIf { it > 0L },
                     pubDateText = null,
                     isChargingArc = item.optBoolean("is_upower_exclusive", false),
+                    isPortrait = VideoCard.isPortraitDimensionJson(item.optJSONObject("dimension")),
                 ),
             )
         }

@@ -103,6 +103,8 @@ private object LivePlayerSettingKeys {
     const val LINE = "line"
     const val RECONNECT = "reconnect"
     const val HIGH_BITRATE = "high_bitrate"
+    const val VIDEO_RESIZE_MODE = "video_resize_mode"
+    const val PERSISTENT_ONLINE_COUNT = "persistent_online_count"
     const val AUDIO_BALANCE = "audio_balance"
     const val PLAYER_ENGINE = "player_engine"
     const val DEBUG_INFO = "debug_info"
@@ -177,6 +179,10 @@ class LivePlayerActivity : BaseActivity() {
     private var savedRooms = SavedLiveRooms.EMPTY
     private var liveEntryReportedRoomId: Long = 0L
     private var liveHeartbeatJob: Job? = null
+    private var liveOnlineRefreshJob: Job? = null
+    private var currentLiveOnlineCount: Long = 0L
+    private var currentLiveVideoWidth: Int = 0
+    private var currentLiveVideoHeight: Int = 0
     private var finishOnBackKeyUp: Boolean = false
     private var controlsVisible: Boolean = false
     private var lastInteractionAtMs: Long = 0L
@@ -314,8 +320,12 @@ class LivePlayerActivity : BaseActivity() {
         binding.tvSeekHint.visibility = View.GONE
         binding.btnPrev.visibility = View.GONE
         binding.btnNext.visibility = View.GONE
-        binding.tvOnline.visibility = View.GONE
-        binding.llTitleMeta.visibility = View.GONE
+        binding.tvOnline.visibility = View.VISIBLE
+        binding.tvOnline.text = getString(blbl.cat3399.R.string.player_online_count, "-")
+        binding.llViewMeta.visibility = View.GONE
+        binding.tvPubdate.visibility = View.GONE
+        binding.tvPortraitTag.visibility = View.GONE
+        binding.llTitleMeta.visibility = View.VISIBLE
         binding.btnUp.visibility = View.GONE
         binding.btnLike.visibility = View.GONE
         binding.btnCoin.visibility = View.GONE
@@ -489,11 +499,12 @@ class LivePlayerActivity : BaseActivity() {
                 }
 
                 override fun onVideoSizeChanged(width: Int, height: Int) {
-                    if (engine.kind != PlayerEngineKind.IjkPlayer) return
                     if (width <= 0 || height <= 0) return
+                    currentLiveVideoWidth = width
+                    currentLiveVideoHeight = height
                     debug.videoInputWidth = width
                     debug.videoInputHeight = height
-                    binding.ijkAspect.setAspectRatio(width.toFloat() / height.toFloat())
+                    applyLiveVideoDisplayLayout()
                 }
             },
         )
@@ -820,8 +831,10 @@ class LivePlayerActivity : BaseActivity() {
         ijkTextureSurface = null
         engine.setVideoSurface(null)
 
+        val resizeMode = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode)
         val exo = (engine as? ExoPlayerEngine)?.exoPlayer
         if (engine.kind == PlayerEngineKind.ExoPlayer) {
+            binding.playerView.resizeMode = resizeMode.aspectResizeMode
             binding.playerView.player = exo
             return
         }
@@ -829,7 +842,7 @@ class LivePlayerActivity : BaseActivity() {
         // IJK mode: render via our own Surface/Texture.
         binding.playerView.player = null
         binding.ijkAspect.visibility = View.VISIBLE
-        binding.ijkAspect.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+        binding.ijkAspect.setResizeMode(resizeMode.aspectResizeMode)
         binding.ijkAspect.setAspectRatio(0f)
 
         val renderView: View =
@@ -1300,6 +1313,13 @@ class LivePlayerActivity : BaseActivity() {
                     LivePlayerSettingKeys.LINE -> showLineDialog()
                     LivePlayerSettingKeys.RECONNECT -> reconnect()
                     LivePlayerSettingKeys.HIGH_BITRATE -> toggleLiveHighBitrate()
+                    LivePlayerSettingKeys.VIDEO_RESIZE_MODE -> showLiveVideoResizeModeDialog()
+                    LivePlayerSettingKeys.PERSISTENT_ONLINE_COUNT -> {
+                        val p = BiliClient.prefs
+                        p.playerPersistentOnlineCountEnabled = !p.playerPersistentOnlineCountEnabled
+                        updateLivePersistentOnlineCountUi()
+                        refreshSettings()
+                    }
                     LivePlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
                     LivePlayerSettingKeys.PLAYER_ENGINE -> showPlayerEngineDialog()
                     LivePlayerSettingKeys.DEBUG_INFO -> {
@@ -1542,6 +1562,16 @@ class LivePlayerActivity : BaseActivity() {
                     title = "提高直播码率",
                     subtitle = if (session.highBitrateEnabled) "开" else "关",
                 ),
+                PlayerSettingsAdapter.SettingItem(
+                    key = LivePlayerSettingKeys.VIDEO_RESIZE_MODE,
+                    title = "画面比例",
+                    subtitle = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode).label,
+                ),
+                PlayerSettingsAdapter.SettingItem(
+                    key = LivePlayerSettingKeys.PERSISTENT_ONLINE_COUNT,
+                    title = "常驻观看人数",
+                    subtitle = if (prefs.playerPersistentOnlineCountEnabled) "开" else "关",
+                ),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.AUDIO_BALANCE, title = "音量均衡", subtitle = balanceLabel),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.PLAYER_ENGINE, title = "播放器内核", subtitle = engineLabel),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.DEBUG_INFO, title = "调试信息", subtitle = if (session.debugEnabled) "开" else "关"),
@@ -1614,6 +1644,7 @@ class LivePlayerActivity : BaseActivity() {
         updateAudioOnlyHint()
         binding.topBar.visibility = if (show) View.VISIBLE else View.GONE
         binding.bottomBar.visibility = if (show) View.VISIBLE else View.GONE
+        updateLivePersistentOnlineCountUi()
         upQuickCard.updateUi()
         if (!show && hadControlsFocus) binding.root.requestFocus()
 
@@ -2002,6 +2033,9 @@ class LivePlayerActivity : BaseActivity() {
                 roomInfoAtMs = SystemClock.elapsedRealtime()
                 realRoomId = info.roomId
                 lastLiveStatus = info.liveStatus
+                currentLiveOnlineCount = info.online
+                updateLiveOnlineCountUi()
+                startLiveOnlineRefreshLoop()
                 updateLiveUpQuickCardOwner(info)
                 roomTitle = info.title.ifBlank { roomTitle }
                 if (roomId in savedRooms.ids || realRoomId in savedRooms.ids) {
@@ -2607,6 +2641,95 @@ class LivePlayerActivity : BaseActivity() {
     private fun stopLiveWatchHeartbeatLoop() {
         liveHeartbeatJob?.cancel()
         liveHeartbeatJob = null
+        liveOnlineRefreshJob?.cancel()
+        liveOnlineRefreshJob = null
+    }
+
+    private fun startLiveOnlineRefreshLoop() {
+        val targetRoomId = realRoomId.takeIf { it > 0L } ?: roomId
+        if (targetRoomId <= 0L) return
+        liveOnlineRefreshJob?.cancel()
+        liveOnlineRefreshJob =
+            lifecycleScope.launch {
+                while (isActive && foreground && !isPlayerTeardownInProgress()) {
+                    delay(30_000L)
+                    if (!isActive || !foreground || isPlayerTeardownInProgress()) break
+                    val activeRoom = realRoomId.takeIf { it > 0L } ?: roomId
+                    if (activeRoom != targetRoomId) break
+                    val info =
+                        runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                BiliApi.liveRoomInfo(activeRoom)
+                            }
+                        }.getOrNull() ?: continue
+                    if (activeRoom == (realRoomId.takeIf { it > 0L } ?: roomId)) {
+                        currentLiveOnlineCount = info.online
+                        updateLiveOnlineCountUi()
+                    }
+                }
+            }
+    }
+
+    private fun updateLiveOnlineCountUi() {
+        if (!::binding.isInitialized) return
+        val countText =
+            if (currentLiveOnlineCount > 0L) {
+                blbl.cat3399.core.util.Format.count(currentLiveOnlineCount)
+            } else {
+                "-"
+            }
+        binding.tvOnline.text = getString(blbl.cat3399.R.string.player_online_count, countText)
+        updateLivePersistentOnlineCountUi()
+    }
+
+    private fun updateLivePersistentOnlineCountUi() {
+        if (!::binding.isInitialized) return
+        val showOverlay = controlsVisible || binding.settingsPanel.visibility == View.VISIBLE || PopupHost.peek(this)?.hasModalView() == true
+        val show =
+            BiliClient.prefs.playerPersistentOnlineCountEnabled &&
+                currentLiveOnlineCount > 0L &&
+                !showOverlay
+        binding.tvPersistentOnline.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val countText = blbl.cat3399.core.util.Format.count(currentLiveOnlineCount)
+        binding.tvPersistentOnline.text = getString(blbl.cat3399.R.string.player_online_count, countText)
+    }
+
+    private fun applyLiveVideoDisplayLayout() {
+        if (!::binding.isInitialized) return
+        val resizeMode = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(BiliClient.prefs.playerVideoResizeMode)
+        binding.playerView.resizeMode = resizeMode.aspectResizeMode
+        binding.ijkAspect.setResizeMode(resizeMode.aspectResizeMode)
+        val ratio = blbl.cat3399.feature.player.computeDisplayAspectRatio(currentLiveVideoWidth, currentLiveVideoHeight)
+        if (ratio <= 0f) return
+        if (player?.kind == PlayerEngineKind.IjkPlayer) {
+            binding.ijkAspect.setAspectRatio(ratio)
+            binding.ijkAspect.requestLayout()
+        } else {
+            val contentFrame = binding.playerView.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+            if (contentFrame != null) {
+                contentFrame.setResizeMode(resizeMode.aspectResizeMode)
+                contentFrame.setAspectRatio(ratio)
+                contentFrame.requestLayout()
+            }
+        }
+    }
+
+    private fun showLiveVideoResizeModeDialog() {
+        val options = blbl.cat3399.feature.player.PlayerVideoResizeMode.entries
+        val current = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(BiliClient.prefs.playerVideoResizeMode)
+        val checked = options.indexOf(current).coerceAtLeast(0)
+        AppPopup.singleChoice(
+            context = this,
+            title = "画面比例",
+            items = options.map { it.label },
+            checkedIndex = checked,
+        ) { which, _ ->
+            val picked = options.getOrNull(which) ?: blbl.cat3399.feature.player.PlayerVideoResizeMode.FIT
+            BiliClient.prefs.playerVideoResizeMode = picked.prefValue
+            applyLiveVideoDisplayLayout()
+            refreshSettings()
+        }
     }
 
     private fun reportLiveRoomEntry(roomId: Long) {

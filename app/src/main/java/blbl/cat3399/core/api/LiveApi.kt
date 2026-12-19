@@ -206,6 +206,7 @@ internal object LiveApi {
             liveStatus = data.optInt("live_status", 0),
             areaName = data.optString("area_name", "").trim().takeIf { it.isNotBlank() },
             parentAreaName = data.optString("parent_area_name", "").trim().takeIf { it.isNotBlank() },
+            online = data.optLong("online", 0L).coerceAtLeast(0L),
         )
     }
 

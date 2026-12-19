@@ -343,27 +343,27 @@ class SettingsRenderer(
                     ),
                     SettingEntry(
                         SettingId.MainHomeVisibleTabs,
-                        "主页显示页面",
+                        "主页顶部标签设置",
                         SettingsText.mainHomeVisibleTabsText(activity, prefs.mainHomeVisibleTabs),
-                        null,
+                        "开关显隐并调整顺序；在主页顶部标签栏长按确定键也可快捷打开",
                     ),
                     SettingEntry(
                         SettingId.MainCategoryVisibleTabs,
                         "分类页显示页面",
                         SettingsText.mainCategoryVisibleTabsText(prefs.mainCategoryVisibleTabs),
-                        null,
+                        "支持开关显隐与调整顺序",
                     ),
                     SettingEntry(
                         SettingId.MainLiveVisibleTabs,
                         "直播页显示页面",
                         SettingsText.mainLiveVisibleTabsText(prefs.mainLiveVisibleTabs),
-                        null,
+                        "支持开关显隐与调整顺序",
                     ),
                     SettingEntry(
                         SettingId.MainMyVisibleTabs,
                         "我的页显示页面",
                         SettingsText.mainMyVisibleTabsText(activity, prefs.mainMyVisibleTabs),
-                        null,
+                        "支持开关显隐与调整顺序",
                     ),
                 )
 
@@ -490,6 +490,18 @@ class SettingsRenderer(
                         "常驻时间显示",
                         prefs.playerPersistentClockEnabled,
                         null,
+                    ),
+                    SettingEntry(
+                        SettingId.PlayerPersistentOnlineCountEnabled,
+                        "常驻观看人数",
+                        prefs.playerPersistentOnlineCountEnabled,
+                        "点播和直播隐藏控制栏时在右上角常驻显示当前观看人数",
+                    ),
+                    SettingEntry(
+                        SettingId.PlayerVideoResizeMode,
+                        "默认画面比例",
+                        blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode).label,
+                        "竖屏视频推荐使用「适应画面（完整显示）」",
                     ),
                     SettingEntry(
                         SettingId.PlayerTouchGesturesEnabled,

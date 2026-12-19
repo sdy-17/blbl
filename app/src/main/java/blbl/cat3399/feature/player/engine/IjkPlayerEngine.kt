@@ -12,6 +12,7 @@ import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.feature.player.AudioBalanceLevel
 import blbl.cat3399.feature.player.Playable
+import blbl.cat3399.feature.player.resolveEffectiveVideoDimensions
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
 import java.io.File
@@ -47,6 +48,11 @@ internal class IjkPlayerEngine(
 
     private var source: PlaybackSource? = null
     private var nativeHttpEventCount: Int = 0
+    private var videoRotationDegrees: Int = 0
+    private var lastRawVideoWidth: Int = 0
+    private var lastRawVideoHeight: Int = 0
+    private var lastSarNum: Int = 0
+    private var lastSarDen: Int = 0
 
     override val kind: PlayerEngineKind = PlayerEngineKind.IjkPlayer
     override val capabilities: EngineCapabilities = EngineCapabilities(subtitlesSupported = false)
@@ -188,6 +194,11 @@ internal class IjkPlayerEngine(
     override fun setSource(source: PlaybackSource) {
         this.source = source
         nativeHttpEventCount = 0
+        videoRotationDegrees = 0
+        lastRawVideoWidth = 0
+        lastRawVideoHeight = 0
+        lastSarNum = 0
+        lastSarDen = 0
         prepared = false
         buffering = false
         preparing = false
@@ -504,7 +515,7 @@ internal class IjkPlayerEngine(
                 },
             )
             p.setOnInfoListener(
-                IMediaPlayer.OnInfoListener { _, what, _ ->
+                IMediaPlayer.OnInfoListener { _, what, extra ->
                     when (what) {
                         IMediaPlayer.MEDIA_INFO_BUFFERING_START -> {
                             buffering = true
@@ -520,6 +531,11 @@ internal class IjkPlayerEngine(
                         IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
                             if (visibleSeekClearsOnFirstFrame) clearVisibleSeekPosition()
                             listeners.forEach { it.onRenderedFirstFrame() }
+                        }
+
+                        IMediaPlayer.MEDIA_INFO_VIDEO_ROTATION_CHANGED -> {
+                            videoRotationDegrees = extra
+                            emitResolvedIjkVideoSize()
                         }
 
                         IMediaPlayer.MEDIA_INFO_MEDIA_ACCURATE_SEEK_COMPLETE,
@@ -541,10 +557,12 @@ internal class IjkPlayerEngine(
                 },
             )
             p.setOnVideoSizeChangedListener(
-                IMediaPlayer.OnVideoSizeChangedListener { _, width, height, _, _ ->
-                    val w = width.coerceAtLeast(0)
-                    val h = height.coerceAtLeast(0)
-                    listeners.forEach { it.onVideoSizeChanged(w, h) }
+                IMediaPlayer.OnVideoSizeChangedListener { _, width, height, sarNum, sarDen ->
+                    lastRawVideoWidth = width.coerceAtLeast(0)
+                    lastRawVideoHeight = height.coerceAtLeast(0)
+                    lastSarNum = sarNum.coerceAtLeast(0)
+                    lastSarDen = sarDen.coerceAtLeast(0)
+                    emitResolvedIjkVideoSize()
                 },
             )
             p.setOnBufferingUpdateListener(
@@ -563,6 +581,28 @@ internal class IjkPlayerEngine(
                 // Keep DASH/native playback diagnostics visible while validating custom ijk builds.
                 runCatching { IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_DEBUG) }
             }
+        }
+    }
+
+    private fun emitResolvedIjkVideoSize() {
+        val rawW = lastRawVideoWidth
+        val rawH = lastRawVideoHeight
+        if (rawW <= 0 || rawH <= 0) return
+        val sar =
+            if (lastSarNum > 0 && lastSarDen > 0) {
+                lastSarNum.toFloat() / lastSarDen.toFloat()
+            } else {
+                1f
+            }
+        val (displayW, displayH) =
+            resolveEffectiveVideoDimensions(
+                width = rawW,
+                height = rawH,
+                pixelWidthHeightRatio = sar,
+                unappliedRotationDegrees = videoRotationDegrees,
+            )
+        if (displayW > 0 && displayH > 0) {
+            listeners.forEach { it.onVideoSizeChanged(displayW, displayH) }
         }
     }
 

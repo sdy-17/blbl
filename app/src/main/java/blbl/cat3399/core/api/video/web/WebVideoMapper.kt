@@ -533,6 +533,7 @@ internal class WebVideoMapper(
         val durationSec = parseDurationSec(obj) ?: 0
         val rawProgressSec = obj.optLong("progress", 0L)
         val progressFinished = rawProgressSec < 0L || (durationSec > 0 && rawProgressSec >= durationSec.toLong())
+        val isPortrait = VideoCard.isPortraitDimensionJson(obj.optJSONObject("dimension"))
         return VideoCard(
             bvid = bvid,
             cid = obj.optLong("cid").takeIf { it > 0 },
@@ -560,6 +561,7 @@ internal class WebVideoMapper(
                     ?: obj.optLong("video_review").takeIf { it > 0 },
             pubDate = obj.optLong("pubdate").takeIf { it > 0 },
             pubDateText = null,
+            isPortrait = isPortrait,
             progressSec = rawProgressSec.takeIf { it > 0 && !progressFinished },
             progressFinished = progressFinished,
             trackId = obj.optString("track_id", obj.optString("trackid", "")).trim().takeIf { it.isNotBlank() },
@@ -763,6 +765,7 @@ internal class WebVideoMapper(
             height = obj.optInt("height", 0).takeIf { it > 0 },
             frameRate = obj.optString("frameRate", obj.optString("frame_rate", "")).trim().takeIf { it.isNotBlank() },
             segmentBase = segmentBase,
+            sar = obj.optString("sar", "").trim().takeIf { it.isNotBlank() },
         )
     }
 

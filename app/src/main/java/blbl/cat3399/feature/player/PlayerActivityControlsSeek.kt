@@ -103,6 +103,7 @@ internal fun PlayerActivity.isTopBarContentVisible(): Boolean = osdMode != Playe
 internal fun PlayerActivity.updateClockVisibility() {
     val showClock = isTopBarContentVisible() || BiliClient.prefs.playerPersistentClockEnabled
     binding.tvClock.visibility = if (showClock) View.VISIBLE else View.GONE
+    updatePersistentOnlineCountUi()
 }
 
 internal fun PlayerActivity.updateTopBarUi() {
