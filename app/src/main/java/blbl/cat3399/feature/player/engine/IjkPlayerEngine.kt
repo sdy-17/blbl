@@ -6,9 +6,11 @@ import android.os.SystemClock
 import android.view.Surface
 import androidx.media3.common.Player
 import blbl.cat3399.BuildConfig
+import blbl.cat3399.core.api.video.VideoAudioLoudness
 import blbl.cat3399.core.api.video.VideoMediaRequestProfile
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.net.BiliClient
+import blbl.cat3399.feature.player.AudioBalanceLevel
 import blbl.cat3399.feature.player.Playable
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
@@ -20,6 +22,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 internal class IjkPlayerEngine(
     context: Context,
+    audioBalanceLevel: AudioBalanceLevel = AudioBalanceLevel.Off,
 ) : BlblPlayerEngine {
     private val appContext: Context = context.applicationContext
     private val listeners: MutableSet<BlblPlayerEngine.Listener> = CopyOnWriteArraySet()
@@ -38,6 +41,8 @@ internal class IjkPlayerEngine(
     private var playWhenReadyInternal: Boolean = false
     private var repeatModeInternal: Int = Player.REPEAT_MODE_OFF
     private var playbackSpeedInternal: Float = 1.0f
+    private var audioBalanceLevelInternal: AudioBalanceLevel = audioBalanceLevel
+    private var currentLoudness: VideoAudioLoudness? = null
     private var videoSurface: Surface? = null
 
     private var source: PlaybackSource? = null
@@ -198,6 +203,7 @@ internal class IjkPlayerEngine(
 
         val p = ijk ?: return
         val dataSource = source
+        currentLoudness = (dataSource as? PlaybackSource.Vod)?.audioLoudness
         runCatching { p.reset() }.onFailure { AppLog.w("IjkEngine", "reset failed", it) }
         prepared = false
         buffering = false
@@ -209,6 +215,7 @@ internal class IjkPlayerEngine(
         runCatching { p.setSurface(videoSurface) }
         runCatching { p.setLooping(repeatModeInternal == Player.REPEAT_MODE_ONE) }
         runCatching { p.setSpeed(playbackSpeedInternal) }
+        applyAudioBalanceVolume(p)
         applyInitialPosition(p, dataSource)
 
         try {
@@ -304,6 +311,16 @@ internal class IjkPlayerEngine(
             pendingSeekMs = positionMs
             markVisibleSeekPosition(positionMs, clearsOnFirstFrame = false)
         }
+    }
+
+    override fun setAudioBalanceLevel(level: AudioBalanceLevel) {
+        audioBalanceLevelInternal = level
+        ijk?.let { applyAudioBalanceVolume(it) }
+    }
+
+    private fun applyAudioBalanceVolume(p: IjkMediaPlayer) {
+        val linear = ijkAudioBalanceVolumeLinear(audioBalanceLevelInternal, currentLoudness)
+        runCatching { p.setVolume(linear, linear) }
     }
 
     override fun play() {
@@ -455,6 +472,7 @@ internal class IjkPlayerEngine(
                     updateState(Player.STATE_READY)
                     runCatching { p.setLooping(repeatModeInternal == Player.REPEAT_MODE_ONE) }
                     runCatching { p.setSpeed(playbackSpeedInternal) }
+                    applyAudioBalanceVolume(p)
                     preparedSeekMs?.let { target ->
                         pendingSeekMs = null
                         runCatching { p.seekTo(target) }

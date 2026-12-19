@@ -176,6 +176,7 @@ class LivePlayerActivity : BaseActivity() {
     private lateinit var roomStore: LiveRoomStore
     private var savedRooms = SavedLiveRooms.EMPTY
     private var liveEntryReportedRoomId: Long = 0L
+    private var liveHeartbeatJob: Job? = null
     private var finishOnBackKeyUp: Boolean = false
     private var controlsVisible: Boolean = false
     private var lastInteractionAtMs: Long = 0L
@@ -343,7 +344,10 @@ class LivePlayerActivity : BaseActivity() {
         val engine: BlblPlayerEngine =
             when (engineKind) {
                 PlayerEngineKind.IjkPlayer -> {
-                    IjkPlayerEngine(context = this)
+                    IjkPlayerEngine(
+                        context = this,
+                        audioBalanceLevel = AudioBalanceLevel.fromPrefValue(prefs.playerAudioBalanceLevel),
+                    )
                 }
                 PlayerEngineKind.ExoPlayer ->
                     ExoPlayerEngine(
@@ -358,6 +362,7 @@ class LivePlayerActivity : BaseActivity() {
                             liveHlsDebugInfo = info
                         },
                         audioBalanceLevel = AudioBalanceLevel.fromPrefValue(prefs.playerAudioBalanceLevel),
+                        lowLatencyLive = true,
                     )
             }
         player = engine
@@ -454,6 +459,7 @@ class LivePlayerActivity : BaseActivity() {
                     retryBudget.onPlayingChanged(isPlaying, SystemClock.elapsedRealtime())
                     updatePlayPauseIcon(isPlaying)
                     binding.danmakuView.invalidate()
+                    if (isPlaying) startLiveWatchHeartbeatLoop() else stopLiveWatchHeartbeatLoop()
                     if (foreground) noteUserInteraction()
                 }
 
@@ -751,6 +757,7 @@ class LivePlayerActivity : BaseActivity() {
         foreground = false
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        stopLiveWatchHeartbeatLoop()
         resetPlaybackRecoveryState()
         following.stop()
         pausePlayback(discardSource = true)
@@ -770,6 +777,7 @@ class LivePlayerActivity : BaseActivity() {
         if (::superChatOverlay.isInitialized) superChatOverlay.release()
         releaseTouchGestures()
         seekHintJob?.cancel()
+        stopLiveWatchHeartbeatLoop()
         debugJob?.cancel()
         playbackRequests.cancel()
         bufferingTimeoutJob?.cancel()
@@ -1444,6 +1452,7 @@ class LivePlayerActivity : BaseActivity() {
     private fun scheduleSleepTimer() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        stopLiveWatchHeartbeatLoop()
         if (!foreground || pauseIfTimerExpired()) return
         refreshSettings()
         if (playback.timer.option == SleepOption.OFF) return
@@ -1461,6 +1470,7 @@ class LivePlayerActivity : BaseActivity() {
         if (!playback.expireIfDue(SystemClock.elapsedRealtime())) return false
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        stopLiveWatchHeartbeatLoop()
         pausePlayback(discardSource = true)
         refreshSettings()
         AppToast.show(this, "定时结束，已暂停直播")
@@ -1468,10 +1478,6 @@ class LivePlayerActivity : BaseActivity() {
     }
 
     private fun showAudioBalanceDialog() {
-        if (player !is ExoPlayerEngine) {
-            AppToast.show(this, "当前播放器内核不支持音量均衡")
-            return
-        }
         val prefs = BiliClient.prefs
         val options = AudioBalanceLevel.ordered
         val labels = options.map { it.label }
@@ -1484,14 +1490,12 @@ class LivePlayerActivity : BaseActivity() {
             items = labels,
             checkedIndex = checked,
         ) { which, _ ->
-            val engine = player as? ExoPlayerEngine
-            if (engine == null) {
-                AppToast.show(this, "当前播放器内核不支持音量均衡")
-                return@singleChoice
-            }
             val picked = options.getOrNull(which) ?: AudioBalanceLevel.Off
             prefs.playerAudioBalanceLevel = picked.prefValue
-            engine.setAudioBalanceLevel(picked)
+            player?.setAudioBalanceLevel(picked)
+            if (player !is ExoPlayerEngine && picked != AudioBalanceLevel.Off) {
+                AppToast.show(this, "已保存设置；直播实时音量均衡需使用 ExoPlayer 内核")
+            }
             refreshSettings()
         }
     }
@@ -2016,7 +2020,16 @@ class LivePlayerActivity : BaseActivity() {
             val firstSigned = play.lines.indexOfFirst { isSignedLiveUrl(it.url) }
             val preferSigned = session.originFailCount >= ORIGIN_FAIL_BEFORE_SIGNED
             val index = if (preferSigned && firstSigned >= order) firstSigned else order - 1
-            val pickedLine = play.lines[index]
+            val orderedLines =
+                if (order == 1 && !preferSigned && play.lines.size > 1) {
+                    blbl.cat3399.feature.player.CdnHostPreference.prioritize(
+                        items = play.lines,
+                        hostOf = { line -> runCatching { Uri.parse(line.url).host }.getOrNull() },
+                    )
+                } else {
+                    play.lines
+                }
+            val pickedLine = orderedLines[index]
             session = session.copy(lineOrder = pickedLine.order)
             catalog = cached ?: LiveLineCatalog(realRoomId, qn, session.highBitrateEnabled, SystemClock.elapsedRealtime(), play)
             showConnectionStatus(null)
@@ -2571,6 +2584,29 @@ class LivePlayerActivity : BaseActivity() {
                 sb.append(" inv=").append(dm.invalidateTopPx).append('-').append(dm.invalidateBottomPx)
             }
         }
+    }
+
+    private fun startLiveWatchHeartbeatLoop() {
+        if (BiliClient.prefs.privateViewing || lastLiveStatus != 1 || realRoomId <= 0L) return
+        if (liveHeartbeatJob?.isActive == true) return
+        val targetRoomId = realRoomId
+        liveHeartbeatJob =
+            lifecycleScope.launch {
+                while (isActive && foreground && player?.isPlaying == true && realRoomId == targetRoomId && !BiliClient.prefs.privateViewing) {
+                    delay(60_000L)
+                    if (!isActive || !foreground || player?.isPlaying != true || realRoomId != targetRoomId || BiliClient.prefs.privateViewing) {
+                        break
+                    }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        blbl.cat3399.core.api.BiliExtrasApi.liveRoomEntryAndHeartbeat(roomId = targetRoomId, isEntry = false)
+                    }
+                }
+            }
+    }
+
+    private fun stopLiveWatchHeartbeatLoop() {
+        liveHeartbeatJob?.cancel()
+        liveHeartbeatJob = null
     }
 
     private fun reportLiveRoomEntry(roomId: Long) {

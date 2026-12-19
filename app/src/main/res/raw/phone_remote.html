@@ -15,7 +15,8 @@ button.primary,button[aria-pressed=true]{color:#260a17;background:#ff9fbe}
 #pair{width:100%;margin:1.3em 0}#leave{background:none;color:#c2d2e9;font-size:.95rem}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
 #toggle{min-height:80px;font-size:1.25rem}.time{font-variant-numeric:tabular-nums}
-input{width:100%;height:42px;margin:0;accent-color:#ff9fbe;cursor:pointer}
+input[type=range]{width:100%;height:42px;margin:0;accent-color:#ff9fbe;cursor:pointer}
+.push{display:flex;gap:8px;margin-top:8px}.push input{flex:1;min-width:0;height:46px;padding:0 12px;border:1px solid #394b65;border-radius:12px;background:#162030;color:#fafbff;font:inherit}.push button{min-height:46px;padding:0 16px;white-space:nowrap}
 #rates{display:flex;gap:8px;flex-wrap:wrap}#rates button{flex:1;font-size:.93rem;min-width:19%;min-height:46px}
 #status{min-height:1.6em}strong{color:#ff9fbe;font-variant-numeric:tabular-nums;font-size:2.4rem;letter-spacing:.22em}
 h2{font-size:.95rem;color:#b7c6dc;font-weight:500;margin:1.5em 0 .65em}
@@ -36,8 +37,11 @@ h2{font-size:.95rem;color:#b7c6dc;font-weight:500;margin:1.5em 0 .65em}
 <button data-cmd="BACK10">退 10 秒</button><button id="toggle" class="primary" data-cmd="PLAY">播放</button><button data-cmd="FORWARD10">进 10 秒</button>
 <button data-cmd="PREV">上一条</button><button data-cmd="REPLAY">从头播放</button><button data-cmd="NEXT">下一条</button>
 <button data-cmd="DANMAKU" id="dm">弹幕</button><button data-cmd="FORWARD30">进 30 秒</button><button data-cmd="rate:100">原速</button>
+<button data-cmd="VOL_DOWN">音量 -</button><button data-cmd="MUTE">静音</button><button data-cmd="VOL_UP">音量 +</button>
 </div>
 <h2>播放速度</h2><div id="rates"></div>
+<h2>推送 B站链接到电视</h2>
+<div class="push"><input id="pushText" type="text" maxlength="240" placeholder="粘贴 BV号 / b23.tv / 直播间链接"><button id="pushBtn" class="primary">推送</button></div>
 </section>
 <noscript>请用支持 JavaScript 的浏览器重新扫码。</noscript>
 </main>
@@ -139,6 +143,12 @@ function control(cmd,revision){
 });
 $('pair').onclick=function(){this.hidden=true;$('leave').hidden=false;send('pair')};
 $('leave').onclick=function(){send('close')};
+$('pushBtn').onclick=function(){
+ var v=$('pushText').value.trim();
+ if(!v){$('status').textContent='请先粘贴 BV 号或 B站链接。';return}
+ control('push:'+v,rev);
+ $('pushText').value='';
+};
 $('panel').onclick=function(e){var cmd=e.target.dataset.cmd;if(cmd)control(cmd,rev)};
 $('seek').oninput=function(){
  if(!dragging){seekRev=rev;seekLength=length;dragCancelled=false}

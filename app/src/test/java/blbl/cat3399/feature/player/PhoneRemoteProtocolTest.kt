@@ -81,12 +81,17 @@ class PhoneRemoteProtocolTest {
     }
 
     @Test fun commandsAreLimitedToPlaybackAndSafeRanges() {
-        for (s in listOf("seek:1001", "seek:-1", "seek:1:3", "rate:900", "rate:bad", "open:link", "LOGIN", "KEYCODE_BACK")) {
+        for (s in listOf("seek:1001", "seek:-1", "seek:1:3", "rate:900", "rate:bad", "open:link", "push:https://evil.example/x", "push:", "LOGIN", "KEYCODE_BACK")) {
             assertNull(s, RemoteAction.parse(s))
         }
         assertEquals(RemoteAction.Seek(1000), RemoteAction.parse("seek:1000"))
         assertEquals(RemoteAction.Seek(0), RemoteAction.parse("seek:0"))
         assertEquals(RemoteAction.Rate(175), RemoteAction.parse("rate:175"))
+        assertEquals(RemoteAction.Button.VOL_UP, RemoteAction.parse("VOL_UP"))
+        assertEquals(RemoteAction.Button.VOL_DOWN, RemoteAction.parse("VOL_DOWN"))
+        assertEquals(RemoteAction.Button.MUTE, RemoteAction.parse("MUTE"))
+        assertEquals(RemoteAction.PushMedia("BV1N2CHzYEkK"), RemoteAction.parse("push:BV1N2CHzYEkK"))
+        assertEquals(RemoteAction.PushMedia("https://b23.tv/abc123"), RemoteAction.parse("push:https://b23.tv/abc123"))
     }
 
     @Test fun browserFormAndProtocolInteroperateWithoutCookiesOrEchoes() {

@@ -283,6 +283,7 @@ class PlayerActivity : BaseActivity() {
     internal var subtitleAvailable: Boolean = false
     internal val subtitleBrowser = SubtitleBrowser()
     internal val phoneRemote = PhoneRemote(this)
+    internal val audioOnlyController = PlayerAudioOnlyController(this)
     internal var subtitleConfig: MediaItem.SubtitleConfiguration? = null
     internal var subtitleItems: List<SubtitleItem> = emptyList()
     internal var subtitleLoadJob: Job? = null
@@ -856,6 +857,8 @@ class PlayerActivity : BaseActivity() {
             subtitleTextSizeSp = prefs.subtitleTextSizeSp,
             subtitleBottomPaddingFraction = prefs.subtitleBottomPaddingFraction,
             subtitleBackgroundOpacity = prefs.subtitleBackgroundOpacity,
+            subtitleTextColor = prefs.subtitleTextColor,
+            subtitleEdgeType = prefs.subtitleEdgeType,
             audioBalanceLevel = AudioBalanceLevel.fromPrefValue(prefs.playerAudioBalanceLevel),
             persistentBottomProgressEnabled = prefs.playerPersistentBottomProgressEnabled,
             danmaku = DanmakuSessionSettings(
@@ -900,7 +903,10 @@ class PlayerActivity : BaseActivity() {
         val engine: BlblPlayerEngine =
             when (engineKind) {
                 PlayerEngineKind.IjkPlayer -> {
-                    IjkPlayerEngine(context = this)
+                    IjkPlayerEngine(
+                        context = this,
+                        audioBalanceLevel = session.audioBalanceLevel,
+                    )
                 }
                 PlayerEngineKind.ExoPlayer -> {
                     ExoPlayerEngine(
@@ -1501,6 +1507,7 @@ class PlayerActivity : BaseActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (audioOnlyController.dispatchKeyEvent(event)) return true
         val keyCode = event.keyCode
         if (consumeHandledShortcut(event)) return true
 
@@ -2014,6 +2021,7 @@ class PlayerActivity : BaseActivity() {
 
     override fun onDestroy() {
         phoneRemote.disconnect()
+        audioOnlyController.onDestroy()
         subtitleBrowser.dismiss()
         val t0 = SystemClock.elapsedRealtime()
         exitTraceDestroyAtMs = t0
@@ -3315,6 +3323,8 @@ class PlayerActivity : BaseActivity() {
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = commitPosition,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = false,
                             ),
                         )
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
@@ -3333,6 +3343,8 @@ class PlayerActivity : BaseActivity() {
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = commitPosition,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = false,
                             ),
                         )
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
@@ -3350,6 +3362,8 @@ class PlayerActivity : BaseActivity() {
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = commitPosition,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = false,
                             ),
                         )
                     }

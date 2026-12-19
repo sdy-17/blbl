@@ -40,6 +40,8 @@ internal object PlayerSettingKeys {
     const val CODEC = "codec"
     const val PLAYBACK_SPEED = "playback_speed"
     const val AUDIO_BALANCE = "audio_balance"
+    const val AUDIO_ONLY = "audio_only"
+    const val AI_SUMMARY = "ai_summary"
     const val SLEEP_TIMER = "sleep_timer"
     const val AB_LOOP = "ab_loop"
     const val PLAYBACK_MODE = "playback_mode"
@@ -56,6 +58,8 @@ internal object PlayerSettingKeys {
     const val SUBTITLE_TEXT_SIZE = "subtitle_text_size"
     const val SUBTITLE_BOTTOM_PADDING = "subtitle_bottom_padding"
     const val SUBTITLE_BACKGROUND_OPACITY = "subtitle_background_opacity"
+    const val SUBTITLE_TEXT_COLOR = "subtitle_text_color"
+    const val SUBTITLE_EDGE_TYPE = "subtitle_edge_type"
     const val DANMAKU_MENU = "danmaku_menu"
     const val DANMAKU_ENABLED = "danmaku_enabled"
     const val DANMAKU_LIST = "danmaku_list"
@@ -381,6 +385,8 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
         PlayerSettingKeys.CODEC -> showCodecDialog()
         PlayerSettingKeys.PLAYBACK_SPEED -> showSpeedDialog()
         PlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
+        PlayerSettingKeys.AUDIO_ONLY -> audioOnlyController.showDialog()
+        PlayerSettingKeys.AI_SUMMARY -> showAiSummaryDialog()
         PlayerSettingKeys.SLEEP_TIMER -> showSleepTimerDialog()
         PlayerSettingKeys.PLAYBACK_MODE -> showPlaybackModeDialog()
         PlayerSettingKeys.AB_LOOP -> showPlaybackLoopDialog()
@@ -407,6 +413,8 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
         PlayerSettingKeys.SUBTITLE_TEXT_SIZE -> showSubtitleTextSizeDialog()
         PlayerSettingKeys.SUBTITLE_BOTTOM_PADDING -> showSubtitleBottomPaddingDialog()
         PlayerSettingKeys.SUBTITLE_BACKGROUND_OPACITY -> showSubtitleBackgroundOpacityDialog()
+        PlayerSettingKeys.SUBTITLE_TEXT_COLOR -> showSubtitleTextColorDialog()
+        PlayerSettingKeys.SUBTITLE_EDGE_TYPE -> showSubtitleEdgeTypeDialog()
         PlayerSettingKeys.DANMAKU_MENU -> showDanmakuSettingsMenu()
         PlayerSettingKeys.DANMAKU_ENABLED -> setDanmakuEnabled(!session.danmaku.enabled)
         PlayerSettingKeys.DANMAKU_LIST -> subtitleBrowser.show(this, danmaku = true) {
@@ -598,6 +606,8 @@ private fun PlayerActivity.buildRootSettingsItems(
         if (!subtitleSupported) subtitleListItem() else null,
         settingItem(PlayerSettingKeys.DANMAKU_MENU, "弹幕设置", ">"),
         settingItem(PlayerSettingKeys.AUDIO_BALANCE, "音量均衡", session.audioBalanceLevel.label),
+        settingItem(PlayerSettingKeys.AUDIO_ONLY, "听视频（纯音频）", audioOnlyController.statusLabel()),
+        settingItem(PlayerSettingKeys.AI_SUMMARY, "AI 视频总结", "要点 · 选中空降"),
         settingItem(PlayerSettingKeys.BOOKMARKS, "时间书签", "保存 · 备注 · 跳转"),
         settingItem(PlayerSettingKeys.PROGRESS_QR, "手机扫码打开", "带播放时间"),
         settingItem(PlayerSettingKeys.PHONE_REMOTE, "手机遥控", if (phoneRemote.connected) "已连接 · 断开" else "扫码配对"),
@@ -634,6 +644,16 @@ private fun PlayerActivity.buildSubtitleSettingsItems(): List<PlayerSettingsAdap
             PlayerSettingKeys.SUBTITLE_BACKGROUND_OPACITY,
             "字幕背景不透明度",
             subtitleBackgroundOpacityText(session.subtitleBackgroundOpacity),
+        ),
+        settingItem(
+            PlayerSettingKeys.SUBTITLE_TEXT_COLOR,
+            "字幕文字颜色",
+            subtitleTextColorLabel(session.subtitleTextColor),
+        ),
+        settingItem(
+            PlayerSettingKeys.SUBTITLE_EDGE_TYPE,
+            "字幕边框样式",
+            subtitleEdgeTypeLabel(session.subtitleEdgeType),
         ),
     )
 }
@@ -924,8 +944,9 @@ internal fun PlayerActivity.showSpeedDialog() {
 }
 
 internal fun PlayerActivity.showAudioBalanceDialog() {
-    if (player !is ExoPlayerEngine) {
-        AppToast.show(this, "当前播放器内核不支持音量均衡")
+    val engine = player
+    if (engine == null) {
+        AppToast.show(this, "播放器尚未就绪")
         return
     }
     val options = AudioBalanceLevel.ordered
@@ -938,17 +959,12 @@ internal fun PlayerActivity.showAudioBalanceDialog() {
         checkedIndex = checked,
         label = AudioBalanceLevel::label,
     ) { picked ->
-        val engine = player as? ExoPlayerEngine
-        if (engine == null) {
-            AppToast.show(this, "当前播放器内核不支持音量均衡")
-            return@showSettingsChoiceDialog
-        }
         applySessionSettingValue(
             value = picked,
             updateSession = { copy(audioBalanceLevel = it) },
             syncToGlobal = { playerAudioBalanceLevel = it.prefValue },
             afterApplied = { nextLevel ->
-                engine.setAudioBalanceLevel(nextLevel)
+                player?.setAudioBalanceLevel(nextLevel)
             },
         )
     }
@@ -1148,14 +1164,93 @@ private fun PlayerActivity.applySubtitleStyle(subtitleView: SubtitleView) {
     // Make background more transparent while keeping readability.
     subtitleView.setStyle(
         CaptionStyleCompat(
-            /* foregroundColor= */ 0xFFFFFFFF.toInt(),
+            /* foregroundColor= */ subtitleTextColorArgb(session.subtitleTextColor),
             /* backgroundColor= */ backgroundColor,
             /* windowColor= */ 0x00000000,
-            /* edgeType= */ CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            /* edgeType= */ subtitleCaptionEdgeType(session.subtitleEdgeType),
             /* edgeColor= */ 0xCC000000.toInt(),
             /* typeface= */ null,
         ),
     )
+}
+
+internal fun subtitleTextColorLabel(key: String): String =
+    when (AppPrefs.normalizeSubtitleTextColor(key)) {
+        AppPrefs.SUBTITLE_TEXT_COLOR_YELLOW -> "柔和黄"
+        AppPrefs.SUBTITLE_TEXT_COLOR_CYAN -> "青色"
+        AppPrefs.SUBTITLE_TEXT_COLOR_GREEN -> "浅绿"
+        else -> "白色"
+    }
+
+internal fun subtitleTextColorArgb(key: String): Int =
+    when (AppPrefs.normalizeSubtitleTextColor(key)) {
+        AppPrefs.SUBTITLE_TEXT_COLOR_YELLOW -> 0xFFFFEB85.toInt()
+        AppPrefs.SUBTITLE_TEXT_COLOR_CYAN -> 0xFF80F0FF.toInt()
+        AppPrefs.SUBTITLE_TEXT_COLOR_GREEN -> 0xFF98F5A6.toInt()
+        else -> 0xFFFFFFFF.toInt()
+    }
+
+internal fun subtitleEdgeTypeLabel(key: String): String =
+    when (AppPrefs.normalizeSubtitleEdgeType(key)) {
+        AppPrefs.SUBTITLE_EDGE_DROP_SHADOW -> "投影"
+        AppPrefs.SUBTITLE_EDGE_NONE -> "无边框"
+        else -> "黑色描边"
+    }
+
+internal fun subtitleCaptionEdgeType(key: String): Int =
+    when (AppPrefs.normalizeSubtitleEdgeType(key)) {
+        AppPrefs.SUBTITLE_EDGE_DROP_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        AppPrefs.SUBTITLE_EDGE_NONE -> CaptionStyleCompat.EDGE_TYPE_NONE
+        else -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+    }
+
+private fun PlayerActivity.showSubtitleTextColorDialog() {
+    val options =
+        listOf(
+            AppPrefs.SUBTITLE_TEXT_COLOR_WHITE,
+            AppPrefs.SUBTITLE_TEXT_COLOR_YELLOW,
+            AppPrefs.SUBTITLE_TEXT_COLOR_CYAN,
+            AppPrefs.SUBTITLE_TEXT_COLOR_GREEN,
+        )
+    val current = AppPrefs.normalizeSubtitleTextColor(session.subtitleTextColor)
+    val checked = options.indexOf(current).coerceAtLeast(0)
+    showSettingsChoiceDialog(
+        title = "字幕文字颜色",
+        options = options,
+        checkedIndex = checked,
+        label = ::subtitleTextColorLabel,
+    ) { picked ->
+        applySessionSettingValue(
+            value = picked,
+            updateSession = { copy(subtitleTextColor = it) },
+            syncToGlobal = { subtitleTextColor = it },
+            afterApplied = { applySubtitleStyle() },
+        )
+    }
+}
+
+private fun PlayerActivity.showSubtitleEdgeTypeDialog() {
+    val options =
+        listOf(
+            AppPrefs.SUBTITLE_EDGE_OUTLINE,
+            AppPrefs.SUBTITLE_EDGE_DROP_SHADOW,
+            AppPrefs.SUBTITLE_EDGE_NONE,
+        )
+    val current = AppPrefs.normalizeSubtitleEdgeType(session.subtitleEdgeType)
+    val checked = options.indexOf(current).coerceAtLeast(0)
+    showSettingsChoiceDialog(
+        title = "字幕边框样式",
+        options = options,
+        checkedIndex = checked,
+        label = ::subtitleEdgeTypeLabel,
+    ) { picked ->
+        applySessionSettingValue(
+            value = picked,
+            updateSession = { copy(subtitleEdgeType = it) },
+            syncToGlobal = { subtitleEdgeType = it },
+            afterApplied = { applySubtitleStyle() },
+        )
+    }
 }
 
 private fun PlayerActivity.applySubtitlePaddingFraction(subtitleView: SubtitleView, fraction: Float) {

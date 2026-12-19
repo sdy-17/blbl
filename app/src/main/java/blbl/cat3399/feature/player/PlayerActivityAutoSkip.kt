@@ -44,6 +44,7 @@ internal fun PlayerActivity.autoSkipCategoryLabel(category: String?): String {
         "padding" -> "填充内容"
         "filler" -> "离题"
         "music_offtopic" -> "非音乐"
+        "jumpscare", "scare" -> "惊吓预警"
         else -> c
     }
 }

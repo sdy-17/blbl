@@ -13,6 +13,9 @@
     <string name="watch_filter_fmt">筛选  ·  %1$s  ·  %2$d 个  ▾</string>
     <string name="tab_continue">接着看</string>
     <string name="tab_popular">热门</string>
+    <string name="tab_weekly">每周必看</string>
+    <string name="tab_precious">入站必刷</string>
+    <string name="tab_ranking">全站总榜</string>
     <string name="search_phone">手机输入</string>
     <string name="search_voice">语音</string>
     <string name="tab_search">搜索</string>

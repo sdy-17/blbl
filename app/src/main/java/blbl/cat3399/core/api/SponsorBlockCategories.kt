@@ -13,6 +13,7 @@ object SponsorBlockCategories {
     const val PREVIEW = "preview"
     const val FILLER = "filler"
     const val MUSIC_OFF_TOPIC = "music_offtopic"
+    const val JUMPSCARE = "jumpscare"
     const val OTHER = "clip"
 
     val AUTO_SKIP_KEYS: List<String> =
@@ -26,6 +27,7 @@ object SponsorBlockCategories {
             PREVIEW,
             FILLER,
             MUSIC_OFF_TOPIC,
+            JUMPSCARE,
             OTHER,
         )
 
@@ -35,6 +37,7 @@ object SponsorBlockCategories {
         val key = category?.trim()?.lowercase(Locale.ROOT).orEmpty()
         return when {
             key == "padding" -> FILLER
+            key == "scare" || key == JUMPSCARE -> JUMPSCARE
             key in autoSkipKeySet -> key
             else -> OTHER
         }

@@ -3,6 +3,7 @@ package blbl.cat3399.core.api.video.web
 import blbl.cat3399.core.api.BiliApiSource
 import blbl.cat3399.core.api.video.AudioTrack
 import blbl.cat3399.core.api.video.VideoAudioKind
+import blbl.cat3399.core.api.video.VideoAudioLoudness
 import blbl.cat3399.core.api.video.VideoCardPage
 import blbl.cat3399.core.api.video.VideoCollectionKind
 import blbl.cat3399.core.api.video.VideoCollectionSection
@@ -70,6 +71,20 @@ internal class WebVideoMapper(
             clipSegments = parseClipSegments(data.optJSONArray("clip_info_list") ?: data.optJSONArray("clipInfoList")),
             resume = parseResume(data),
             vVoucher = data.optString("v_voucher", "").trim().takeIf { it.isNotBlank() },
+            audioLoudness = parseAudioLoudness(data.optJSONObject("volume")),
+        )
+    }
+
+    internal fun parseAudioLoudness(obj: JSONObject?): VideoAudioLoudness? {
+        if (obj == null) return null
+        val measuredI = obj.optDouble("measured_i", Double.NaN)
+        if (!measuredI.isFinite()) return null
+        return VideoAudioLoudness.fromRaw(
+            measuredI = measuredI,
+            measuredTp = obj.optDouble("measured_tp", Double.NaN).takeIf { it.isFinite() },
+            targetI = obj.optDouble("target_i", Double.NaN).takeIf { it.isFinite() },
+            targetTp = obj.optDouble("target_tp", Double.NaN).takeIf { it.isFinite() },
+            targetOffset = obj.optDouble("target_offset", Double.NaN).takeIf { it.isFinite() },
         )
     }
 

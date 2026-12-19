@@ -2,7 +2,7 @@
 
 BiliDeck 是 [sdy-17/blbl](https://github.com/sdy-17/blbl) 维护的家庭自用版第三方哔哩哔哩客户端，基于 [cat3399/blbl](https://github.com/cat3399/blbl) 修改。支持 Android 5.0 及以上设备，可用遥控器或触屏操作。
 
-**1.0.4 已于 2026-12-13 发布到家庭更新通道。** [查看更新记录](CHANGELOG.md) · [操作与验证指南](OPTIMIZATIONS.md)
+**1.0.5 已于 2026-12-19 发布到家庭更新通道。** [查看更新记录](CHANGELOG.md) · [操作与验证指南](OPTIMIZATIONS.md)
 
 ## 家庭使用
 
@@ -22,13 +22,13 @@ BiliDeck 使用独立包名，与原版 blbl 分开安装。原应用的账号�
 | --- | --- | --- |
 | 本机预览 | `io.github.sdy17.bilideck.preview` | `./gradlew :app:assemblePreview` |
 | 开发调试 | `io.github.sdy17.bilideck.debug` | `./gradlew :app:assembleDebug` |
-| 家庭正式包 | `io.github.sdy17.bilideck` | `./gradlew :app:assembleRelease -PversionName=1.0.4 -PversionCode=1000400` |
+| 家庭正式包 | `io.github.sdy17.bilideck` | `./gradlew :app:assembleRelease -PversionName=1.0.5 -PversionCode=1000500` |
 
 预览包和调试包使用调试签名，不启用家庭更新。仅试用或开发时，直接构建这两种包即可。
 
 构建家庭正式包时，维护者需在本地准备 `keystore/release.keystore`，通过私有构建环境或被忽略的本地配置提供签名参数及本应用专用的更新凭据。缺少更新凭据时，Gradle 会阻止生成可安装的正式包。请勿提交凭据、签名文件或公开分发家庭安装包。
 
-正式包输出到 `app/build/outputs/apk/release/app-release.apk`。后续升级须使用相同签名和更大的 `versionCode`。例如，1.0.5 使用版本码 1000500。构建完成后，在家庭后台「应用管理 → 版本中心」选择 **BiliDeck** 上传发布。Gradle 构建本身不会发布版本。
+正式包输出到 `app/build/outputs/apk/release/app-release.apk`。后续升级须使用相同签名和更大的 `versionCode`。例如，1.0.6 使用版本码 1000600。构建完成后，在家庭后台「应用管理 → 版本中心」选择 **BiliDeck** 上传发布。Gradle 构建本身不会发布版本。
 
 [Android checks](.github/workflows/android-checks.yml) 运行单测、Lint、调试及预览打包和 R8 检查。[正式包工作流](.github/workflows/android-release.yml) 仅在私有仓库生成签名 APK，公开仓库只校验压缩构建。[内核检查](.github/workflows/ijkplayer-kernel.yml) 验证 AAR 校验值、JNI 接口、四种 CPU 架构和 ELF 的 16 KB 页对齐。
 

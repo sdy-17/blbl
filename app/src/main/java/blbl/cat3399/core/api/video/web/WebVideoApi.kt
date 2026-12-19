@@ -481,6 +481,7 @@ internal class WebVideoApi(
                 "fnver" to "0",
                 "fnval" to request.fnval.toString(),
                 "fourk" to "1",
+                "voice_balance" to "1",
                 "from_client" to "BROWSER",
                 "drm_tech_type" to "2",
             )

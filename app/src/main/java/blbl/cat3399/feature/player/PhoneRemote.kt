@@ -1,5 +1,9 @@
 package blbl.cat3399.feature.player
 
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.widget.ImageView
 import androidx.lifecycle.Lifecycle
@@ -17,6 +21,10 @@ import blbl.cat3399.core.ui.popup.PopupAction
 import blbl.cat3399.core.ui.popup.PopupActionRole
 import blbl.cat3399.core.ui.popup.PopupHandle
 import blbl.cat3399.core.ui.popup.PopupHost
+import blbl.cat3399.feature.following.UpDetailActivity
+import blbl.cat3399.feature.live.LivePlayerActivity
+import blbl.cat3399.feature.my.BangumiDetailActivity
+import blbl.cat3399.feature.search.SharedMedia
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import kotlinx.coroutines.CancellationException
@@ -204,6 +212,79 @@ private fun PlayerActivity.applyRemote(action: RemoteAction) {
             updateDanmakuButton()
             if (enabled) requestDanmakuSegmentsForPosition(engine.currentPosition.coerceAtLeast(0), immediate = true)
             showSeekHint(if (enabled) "弹幕已开启" else "弹幕已关闭", hold = false)
+        }
+        RemoteAction.Button.VOL_UP -> adjustMediaVolumeFromRemote(AudioManager.ADJUST_RAISE)
+        RemoteAction.Button.VOL_DOWN -> adjustMediaVolumeFromRemote(AudioManager.ADJUST_LOWER)
+        RemoteAction.Button.MUTE -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                adjustMediaVolumeFromRemote(AudioManager.ADJUST_TOGGLE_MUTE)
+            } else {
+                adjustMediaVolumeFromRemote(AudioManager.ADJUST_LOWER)
+            }
+        }
+        is RemoteAction.PushMedia -> handleRemotePushMedia(action.rawText)
+    }
+}
+
+private fun PlayerActivity.adjustMediaVolumeFromRemote(direction: Int) {
+    val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+    runCatching {
+        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    }
+}
+
+private fun PlayerActivity.handleRemotePushMedia(rawText: String) {
+    val parsed = SharedMedia.parse(rawText) ?: return
+    lifecycleScope.launch {
+        val resolved =
+            when (parsed) {
+                is SharedMedia.ShortLink -> {
+                    AppToast.show(this@handleRemotePushMedia, "正在解析手机推送的短链…")
+                    runCatching {
+                        withContext(Dispatchers.IO) { SharedMedia.expand(parsed) }
+                    }.getOrNull()
+                }
+                else -> parsed
+            }
+        if (isFinishing || isDestroyed) return@launch
+        when (resolved) {
+            is SharedMedia.Video -> {
+                val intent =
+                    Intent(this@handleRemotePushMedia, PlayerActivity::class.java).apply {
+                        if (resolved.bvid.isNotBlank()) putExtra(PlayerActivity.EXTRA_BVID, resolved.bvid)
+                        resolved.aid?.takeIf { it > 0L }?.let { putExtra(PlayerActivity.EXTRA_AID, it) }
+                        resolved.startSec?.takeIf { it > 0L }?.let { putExtra(PlayerActivity.EXTRA_START_POSITION_MS, it * 1000L) }
+                    }
+                AppToast.show(this@handleRemotePushMedia, "正在播放手机推送的视频")
+                startActivity(intent)
+            }
+            is SharedMedia.Live -> {
+                AppToast.show(this@handleRemotePushMedia, "正在打开手机推送的直播间")
+                startActivity(
+                    Intent(this@handleRemotePushMedia, LivePlayerActivity::class.java)
+                        .putExtra(LivePlayerActivity.EXTRA_ROOM_ID, resolved.id),
+                )
+            }
+            is SharedMedia.Season -> {
+                AppToast.show(this@handleRemotePushMedia, "正在打开手机推送的番剧")
+                startActivity(
+                    Intent(this@handleRemotePushMedia, BangumiDetailActivity::class.java).apply {
+                        if (resolved.episode) {
+                            putExtra(BangumiDetailActivity.EXTRA_EP_ID, resolved.id)
+                        } else {
+                            putExtra(BangumiDetailActivity.EXTRA_SEASON_ID, resolved.id)
+                        }
+                    },
+                )
+            }
+            is SharedMedia.Author -> {
+                AppToast.show(this@handleRemotePushMedia, "正在打开手机推送的 UP 主页")
+                startActivity(
+                    Intent(this@handleRemotePushMedia, UpDetailActivity::class.java)
+                        .putExtra(UpDetailActivity.EXTRA_MID, resolved.mid),
+                )
+            }
+            else -> AppToast.show(this@handleRemotePushMedia, "未能识别推送的 B站链接")
         }
     }
 }

@@ -1,15 +1,27 @@
 package blbl.cat3399.feature.player
 
 import blbl.cat3399.core.net.LanFormServer
+import blbl.cat3399.feature.search.SharedMedia
 
-/** No generic key injection, account operations, URLs or text input in this protocol. */
+/** Strict playback, volume, and validated Bilibili media-link push commands only. */
 internal sealed interface RemoteAction {
-    enum class Button : RemoteAction { PLAY, PAUSE, PREV, NEXT, BACK10, FORWARD10, FORWARD30, REPLAY, DANMAKU }
+    enum class Button : RemoteAction {
+        PLAY, PAUSE, PREV, NEXT, BACK10, FORWARD10, FORWARD30, REPLAY, DANMAKU,
+        VOL_UP, VOL_DOWN, MUTE,
+    }
     data class Seek(val permille: Int) : RemoteAction
     data class Rate(val percent: Int) : RemoteAction
+    data class PushMedia(val rawText: String) : RemoteAction
 
     companion object {
+        private const val MAX_PUSH_LENGTH = 240
+
         fun parse(raw: String): RemoteAction? {
+            if (raw.startsWith("push:")) {
+                val text = raw.removePrefix("push:").trim()
+                if (text.isEmpty() || text.length > MAX_PUSH_LENGTH) return null
+                return if (SharedMedia.parse(text) != null) PushMedia(text) else null
+            }
             val number = raw.substringAfter(':', "").toIntOrNull()
             return when {
                 raw.startsWith("seek:") && number != null && number in 0..1000 -> Seek(number)

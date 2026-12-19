@@ -43,6 +43,7 @@ import blbl.cat3399.core.net.BiliClient
 import blbl.cat3399.feature.player.AudioBalanceLevel
 import blbl.cat3399.feature.player.CdnFailoverDataSourceFactory
 import blbl.cat3399.feature.player.CdnFailoverState
+import blbl.cat3399.feature.player.CdnHostPreference
 import blbl.cat3399.feature.player.DebugStreamKind
 import blbl.cat3399.feature.player.Playable
 import okhttp3.OkHttpClient
@@ -74,6 +75,7 @@ internal class ExoPlayerEngine(
     private val onBytesTransferred: ((kind: DebugStreamKind, bytesTransferred: Long) -> Unit)? = null,
     private val onLiveHlsDebugInfo: ((LiveHlsDebugInfo) -> Unit)? = null,
     audioBalanceLevel: AudioBalanceLevel = AudioBalanceLevel.Off,
+    lowLatencyLive: Boolean = false,
 ) : BlblPlayerEngine {
     private val appContext: Context = context.applicationContext
     private val seamlessManifestFile: File = File(appContext.cacheDir, "blbl_seamless_dash_${System.identityHashCode(this)}.mpd")
@@ -81,9 +83,20 @@ internal class ExoPlayerEngine(
     private val volumeBalanceProcessor = VolumeBalanceAudioProcessor(level = audioBalanceLevel)
     private val loadControl: DefaultLoadControl =
         DefaultLoadControl.Builder()
-            // Keep roughly one forward buffer window behind the playhead so in-buffer seek
-            // does not immediately discard media that was already fetched.
-            .setBackBuffer(DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, true)
+            .apply {
+                if (lowLatencyLive) {
+                    setBufferDurationsMs(
+                        /* minBufferMs= */ 1_500,
+                        /* maxBufferMs= */ 15_000,
+                        /* bufferForPlaybackMs= */ 450,
+                        /* bufferForPlaybackAfterRebufferMs= */ 1_200,
+                    )
+                } else {
+                    // Keep roughly one forward buffer window behind the playhead so in-buffer seek
+                    // does not immediately discard media that was already fetched.
+                    setBackBuffer(DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, true)
+                }
+            }
             .build()
     private val liveHlsPlaylistParserFactory: HlsPlaylistParserFactory =
         ExtXStartStrippingHlsPlaylistParserFactory(onPlaylistParsed = onLiveHlsDebugInfo)
@@ -316,6 +329,10 @@ internal class ExoPlayerEngine(
         qualitySwitchFormatChangedAtMs = 0L
         when (source) {
             is PlaybackSource.Vod -> {
+                volumeBalanceProcessor.setProgramLoudness(
+                    loudness = source.audioLoudness,
+                    resetState = source.resetAudioBalance,
+                )
                 val dash = source.playable as? Playable.Dash
                 AppLog.i(
                     "QualitySwitch",
@@ -351,6 +368,10 @@ internal class ExoPlayerEngine(
             }
 
             is PlaybackSource.Live -> {
+                volumeBalanceProcessor.setProgramLoudness(
+                    loudness = null,
+                    resetState = source.resetAudioBalance,
+                )
                 val url = source.url.trim()
                 val uri = Uri.parse(url)
                 val factory = createCdnFactory(DebugStreamKind.MAIN, urlCandidates = listOf(url))
@@ -399,7 +420,7 @@ internal class ExoPlayerEngine(
         listeners.remove(listener)
     }
 
-    fun setAudioBalanceLevel(level: AudioBalanceLevel) {
+    override fun setAudioBalanceLevel(level: AudioBalanceLevel) {
         volumeBalanceProcessor.setLevel(level)
     }
 
@@ -415,6 +436,7 @@ internal class ExoPlayerEngine(
                 override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
                     val host = dataSpec.uri.host?.trim().orEmpty()
                     if (host.isBlank()) return
+                    CdnHostPreference.recordSuccess(host)
                     onTransferHost?.invoke(kind, host.lowercase(Locale.US))
                 }
 

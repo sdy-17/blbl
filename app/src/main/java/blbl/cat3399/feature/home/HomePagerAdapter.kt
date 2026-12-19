@@ -16,6 +16,9 @@ data class HomeTabSpec(
 object HomeTabs {
     const val KEY_RECOMMEND = "recommend"
     const val KEY_POPULAR = "popular"
+    const val KEY_WEEKLY = "weekly"
+    const val KEY_PRECIOUS = "precious"
+    const val KEY_RANKING = "ranking"
     const val KEY_BANGUMI = "bangumi"
     const val KEY_CINEMA = "cinema"
 
@@ -24,6 +27,9 @@ object HomeTabs {
             HomeTabSpec(KEY_RECOMMEND, R.string.tab_recommend) { VideoGridFragment.newRecommend() },
             HomeTabSpec("continue", R.string.tab_continue) { blbl.cat3399.feature.my.MyToViewFragment.newContinue() },
             HomeTabSpec(KEY_POPULAR, R.string.tab_popular) { VideoGridFragment.newPopular() },
+            HomeTabSpec(KEY_WEEKLY, R.string.tab_weekly) { VideoGridFragment.newPopularWeekly() },
+            HomeTabSpec(KEY_PRECIOUS, R.string.tab_precious) { VideoGridFragment.newPopularPrecious() },
+            HomeTabSpec(KEY_RANKING, R.string.tab_ranking) { VideoGridFragment.newPopularRanking() },
             HomeTabSpec(KEY_BANGUMI, R.string.tab_bangumi) { PgcRecommendGridFragment.newBangumi() },
             HomeTabSpec(KEY_CINEMA, R.string.tab_cinema) { PgcRecommendGridFragment.newCinema() },
         )

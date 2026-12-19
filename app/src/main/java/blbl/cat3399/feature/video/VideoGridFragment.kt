@@ -874,6 +874,33 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                 }
             }
 
+            SRC_POPULAR_WEEKLY -> {
+                val res = blbl.cat3399.core.api.BiliExtrasApi.popularWeeklyLatest()
+                FetchedPage(
+                    items = res.items,
+                    nextKey = key.copy(page = key.page + 1),
+                    hasMore = false,
+                )
+            }
+
+            SRC_POPULAR_PRECIOUS -> {
+                val items = blbl.cat3399.core.api.BiliExtrasApi.popularPrecious()
+                FetchedPage(
+                    items = items,
+                    nextKey = key.copy(page = key.page + 1),
+                    hasMore = false,
+                )
+            }
+
+            SRC_POPULAR_RANKING -> {
+                val items = blbl.cat3399.core.api.BiliExtrasApi.popularRankingAll()
+                FetchedPage(
+                    items = items,
+                    nextKey = key.copy(page = key.page + 1),
+                    hasMore = false,
+                )
+            }
+
             else -> {
                 val res = BiliApi.popularPage(pn = key.page, ps = ps)
                 FetchedPage(
@@ -919,11 +946,17 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
 
         const val SRC_RECOMMEND = "recommend"
         const val SRC_POPULAR = "popular"
+        const val SRC_POPULAR_WEEKLY = "popular_weekly"
+        const val SRC_POPULAR_PRECIOUS = "popular_precious"
+        const val SRC_POPULAR_RANKING = "popular_ranking"
         const val SRC_REGION = "region"
         const val SRC_SEARCH = "search"
 
         fun newRecommend() = VideoGridFragment().apply { arguments = Bundle().apply { putString(ARG_SOURCE, SRC_RECOMMEND) } }
         fun newPopular() = VideoGridFragment().apply { arguments = Bundle().apply { putString(ARG_SOURCE, SRC_POPULAR) } }
+        fun newPopularWeekly() = VideoGridFragment().apply { arguments = Bundle().apply { putString(ARG_SOURCE, SRC_POPULAR_WEEKLY) } }
+        fun newPopularPrecious() = VideoGridFragment().apply { arguments = Bundle().apply { putString(ARG_SOURCE, SRC_POPULAR_PRECIOUS) } }
+        fun newPopularRanking() = VideoGridFragment().apply { arguments = Bundle().apply { putString(ARG_SOURCE, SRC_POPULAR_RANKING) } }
         fun newRegion(rid: Int) = VideoGridFragment().apply {
             arguments = Bundle().apply {
                 putString(ARG_SOURCE, SRC_REGION)

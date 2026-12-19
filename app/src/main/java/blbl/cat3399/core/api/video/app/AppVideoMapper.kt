@@ -11,6 +11,7 @@ import bilibili.playershared.VodInfo
 import blbl.cat3399.core.api.BiliApiSource
 import blbl.cat3399.core.api.video.AudioTrack
 import blbl.cat3399.core.api.video.VideoAudioKind
+import blbl.cat3399.core.api.video.VideoAudioLoudness
 import blbl.cat3399.core.api.video.VideoDashStream
 import blbl.cat3399.core.api.video.VideoMediaRequestProfile
 import blbl.cat3399.core.api.video.VideoPlayRequest
@@ -87,6 +88,16 @@ internal class AppVideoMapper(
                     )
                 },
             vVoucher = null,
+            audioLoudness =
+                vod.takeIf { it.hasVolume() }?.volume?.let { vol ->
+                    VideoAudioLoudness.fromRaw(
+                        measuredI = vol.measuredI,
+                        measuredTp = vol.measuredTp,
+                        targetI = vol.targetI,
+                        targetTp = vol.targetTp,
+                        targetOffset = vol.targetOffset,
+                    )
+                },
         )
     }
 
@@ -160,6 +171,7 @@ internal class AppVideoMapper(
             supportFormats = supportFormats,
             resume = streams.firstNotNullOfOrNull { it.resume },
             vVoucher = streams.firstNotNullOfOrNull { it.vVoucher },
+            audioLoudness = streams.firstNotNullOfOrNull { it.audioLoudness },
         )
     }
 

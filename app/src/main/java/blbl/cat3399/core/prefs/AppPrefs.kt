@@ -509,6 +509,14 @@ class AppPrefs(context: Context) {
             prefs.edit().putFloat(KEY_SUBTITLE_BACKGROUND_OPACITY, v).apply()
         }
 
+    var subtitleTextColor: String
+        get() = normalizeSubtitleTextColor(prefs.getString(KEY_SUBTITLE_TEXT_COLOR, SUBTITLE_TEXT_COLOR_WHITE))
+        set(value) = prefs.edit().putString(KEY_SUBTITLE_TEXT_COLOR, normalizeSubtitleTextColor(value)).apply()
+
+    var subtitleEdgeType: String
+        get() = normalizeSubtitleEdgeType(prefs.getString(KEY_SUBTITLE_EDGE_TYPE, SUBTITLE_EDGE_OUTLINE))
+        set(value) = prefs.edit().putString(KEY_SUBTITLE_EDGE_TYPE, normalizeSubtitleEdgeType(value)).apply()
+
     var playerSpeed: Float
         get() = prefs.getFloat(KEY_PLAYER_SPEED, 1.0f)
         set(value) = prefs.edit().putFloat(KEY_PLAYER_SPEED, value).apply()
@@ -818,7 +826,7 @@ class AppPrefs(context: Context) {
 
     var playerAudioBalanceLevel: String
         get() {
-            val raw = prefs.getString(KEY_PLAYER_AUDIO_BALANCE_LEVEL, PLAYER_AUDIO_BALANCE_OFF) ?: PLAYER_AUDIO_BALANCE_OFF
+            val raw = prefs.getString(KEY_PLAYER_AUDIO_BALANCE_LEVEL, PLAYER_AUDIO_BALANCE_MEDIUM) ?: PLAYER_AUDIO_BALANCE_MEDIUM
             val v = raw.trim()
             return when (v) {
                 PLAYER_AUDIO_BALANCE_OFF,
@@ -827,7 +835,7 @@ class AppPrefs(context: Context) {
                 PLAYER_AUDIO_BALANCE_HIGH,
                 -> v
 
-                else -> PLAYER_AUDIO_BALANCE_OFF
+                else -> PLAYER_AUDIO_BALANCE_MEDIUM
             }
         }
         set(value) {
@@ -1374,6 +1382,30 @@ class AppPrefs(context: Context) {
 
         private const val SUBTITLE_BOTTOM_PADDING_FRACTION_DEFAULT = 0.16f
         private const val SUBTITLE_BACKGROUND_OPACITY_DEFAULT = 34f / 255f
+        private const val KEY_SUBTITLE_TEXT_COLOR = "subtitle_text_color"
+        private const val KEY_SUBTITLE_EDGE_TYPE = "subtitle_edge_type"
+        const val SUBTITLE_TEXT_COLOR_WHITE = "white"
+        const val SUBTITLE_TEXT_COLOR_YELLOW = "yellow"
+        const val SUBTITLE_TEXT_COLOR_CYAN = "cyan"
+        const val SUBTITLE_TEXT_COLOR_GREEN = "green"
+        const val SUBTITLE_EDGE_OUTLINE = "outline"
+        const val SUBTITLE_EDGE_DROP_SHADOW = "drop_shadow"
+        const val SUBTITLE_EDGE_NONE = "none"
+
+        fun normalizeSubtitleTextColor(raw: String?): String =
+            when (raw?.trim()?.lowercase(java.util.Locale.US)) {
+                SUBTITLE_TEXT_COLOR_YELLOW -> SUBTITLE_TEXT_COLOR_YELLOW
+                SUBTITLE_TEXT_COLOR_CYAN -> SUBTITLE_TEXT_COLOR_CYAN
+                SUBTITLE_TEXT_COLOR_GREEN -> SUBTITLE_TEXT_COLOR_GREEN
+                else -> SUBTITLE_TEXT_COLOR_WHITE
+            }
+
+        fun normalizeSubtitleEdgeType(raw: String?): String =
+            when (raw?.trim()?.lowercase(java.util.Locale.US)) {
+                SUBTITLE_EDGE_DROP_SHADOW -> SUBTITLE_EDGE_DROP_SHADOW
+                SUBTITLE_EDGE_NONE -> SUBTITLE_EDGE_NONE
+                else -> SUBTITLE_EDGE_OUTLINE
+            }
 
         const val PLAYER_OSD_BTN_PREV = "prev"
         const val PLAYER_OSD_BTN_PLAY_PAUSE = "play_pause"

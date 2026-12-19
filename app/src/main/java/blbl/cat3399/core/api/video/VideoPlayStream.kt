@@ -13,6 +13,7 @@ data class VideoPlayStream(
     val resume: VideoPlayResume?,
     val vVoucher: String?,
     val riskControl: VideoPlayRiskControl? = null,
+    val audioLoudness: VideoAudioLoudness? = null,
 ) {
     fun hasPlayableStream(): Boolean {
         if (dash?.videos?.any { it.urls.isNotEmpty() } == true) return true
@@ -135,3 +136,33 @@ data class VideoPlayRiskControl(
     val code: Int,
     val message: String,
 )
+
+data class VideoAudioLoudness(
+    val measuredI: Double,
+    val measuredTp: Double? = null,
+    val targetI: Double? = null,
+    val targetTp: Double? = null,
+    val targetOffset: Double? = null,
+) {
+    companion object {
+        const val MIN_VALID_LUFS = -70.0
+        const val MAX_VALID_LUFS = 5.0
+
+        fun fromRaw(
+            measuredI: Double,
+            measuredTp: Double? = null,
+            targetI: Double? = null,
+            targetTp: Double? = null,
+            targetOffset: Double? = null,
+        ): VideoAudioLoudness? {
+            if (!measuredI.isFinite() || measuredI !in MIN_VALID_LUFS..MAX_VALID_LUFS) return null
+            return VideoAudioLoudness(
+                measuredI = measuredI,
+                measuredTp = measuredTp?.takeIf { it.isFinite() && it in -70.0..20.0 },
+                targetI = targetI?.takeIf { it.isFinite() && it in -40.0..-5.0 },
+                targetTp = targetTp?.takeIf { it.isFinite() && it in -20.0..0.0 },
+                targetOffset = targetOffset?.takeIf { it.isFinite() && it in -24.0..24.0 },
+            )
+        }
+    }
+}

@@ -2,6 +2,8 @@ package blbl.cat3399.feature.player.engine
 
 import android.view.Surface
 import androidx.media3.common.MediaItem
+import blbl.cat3399.core.api.video.VideoAudioLoudness
+import blbl.cat3399.feature.player.AudioBalanceLevel
 import blbl.cat3399.feature.player.Playable
 
 internal data class EngineCapabilities(
@@ -15,10 +17,13 @@ internal sealed interface PlaybackSource {
         val durationMs: Long? = null,
         val initialPositionMs: Long? = null,
         val seamlessQualitySwitchEnabled: Boolean = false,
+        val audioLoudness: VideoAudioLoudness? = null,
+        val resetAudioBalance: Boolean = true,
     ) : PlaybackSource
 
     data class Live(
         val url: String,
+        val resetAudioBalance: Boolean = true,
     ) : PlaybackSource
 }
 
@@ -40,6 +45,8 @@ internal interface BlblPlayerEngine {
 
     val playbackSpeed: Float
     fun setPlaybackSpeed(speed: Float)
+
+    fun setAudioBalanceLevel(level: AudioBalanceLevel) {}
 
     val isSeamlessQualitySource: Boolean
         get() = false

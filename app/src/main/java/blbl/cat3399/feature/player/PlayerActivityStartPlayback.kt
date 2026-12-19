@@ -638,6 +638,8 @@ internal fun PlayerActivity.startPlayback(
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = initialPositionMs,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = true,
                             ),
                         )
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
@@ -657,6 +659,8 @@ internal fun PlayerActivity.startPlayback(
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = initialPositionMs,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = true,
                             ),
                         )
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
@@ -675,6 +679,8 @@ internal fun PlayerActivity.startPlayback(
                                 durationMs = currentViewDurationMs,
                                 initialPositionMs = initialPositionMs,
                                 seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                audioLoudness = playStream.audioLoudness,
+                                resetAudioBalance = true,
                             ),
                         )
                     }
@@ -1176,7 +1182,11 @@ internal fun PlayerActivity.handlePlaybackEnded(engine: BlblPlayerEngine) {
     }
 
     when (mode) {
-        AppPrefs.PLAYER_PLAYBACK_MODE_NONE -> Unit
+        AppPrefs.PLAYER_PLAYBACK_MODE_NONE -> {
+            if (!isOverlayPanelVisible() && !audioOnlyController.screenBlanked && currentBvid.isNotBlank()) {
+                showListPanel(kind = PlayerVideoListKind.RECOMMEND, preferContentFocus = true)
+            }
+        }
 
         AppPrefs.PLAYER_PLAYBACK_MODE_LOOP_ONE -> {
             restartCurrentPlaybackFromBeginning(engine = engine, showControls = false, showHint = false)

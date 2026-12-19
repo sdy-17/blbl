@@ -456,6 +456,7 @@ private fun PlayerActivity.ensureRecommendCardsLoaded() {
             try {
                 val list =
                     withContext(Dispatchers.IO) {
+                        blbl.cat3399.core.api.BiliExtrasApi.refreshAccountBlockedMidsIfNeeded()
                         BiliApi.archiveRelated(bvid = requestBvid, aid = currentAid)
                             .filter(RecommendationFilters.read(this@ensureRecommendCardsLoaded)::accepts)
                     }

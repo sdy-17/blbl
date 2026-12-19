@@ -487,6 +487,7 @@ internal fun PlayerActivity.playRecommendedNext(userInitiated: Boolean) {
             try {
                 val list =
                     withContext(Dispatchers.IO) {
+                        blbl.cat3399.core.api.BiliExtrasApi.refreshAccountBlockedMidsIfNeeded()
                         BiliApi.archiveRelated(bvid = requestBvid, aid = currentAid)
                             .filter(RecommendationFilters.read(this@playRecommendedNext)::accepts)
                     }

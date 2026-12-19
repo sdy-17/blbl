@@ -31,6 +31,7 @@ object SettingsText {
             SponsorBlockCategories.PREVIEW to "预览",
             SponsorBlockCategories.FILLER to "离题/填充",
             SponsorBlockCategories.MUSIC_OFF_TOPIC to "非音乐内容",
+            SponsorBlockCategories.JUMPSCARE to "惊吓/高能预警",
             SponsorBlockCategories.OTHER to "其他片段",
         )
 

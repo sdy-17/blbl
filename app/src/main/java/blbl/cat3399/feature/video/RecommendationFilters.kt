@@ -33,7 +33,9 @@ object RecommendationFilters {
     }
 
     internal fun read(context: Context): RecommendationRules {
-        val raw = prefs(context).getString(key(BiliClient.profileKey()), null) ?: return RecommendationRules()
+        val accountBlacks = blbl.cat3399.core.api.BiliExtrasApi.cachedAccountBlockedMids()
+        val raw = prefs(context).getString(key(BiliClient.profileKey()), null)
+            ?: return RecommendationRules(accountBlockedMids = accountBlacks)
         return runCatching {
             val json = JSONObject(raw)
             val terms = json.optJSONArray("keywords") ?: JSONArray()
@@ -43,8 +45,9 @@ object RecommendationFilters {
                 keywords = (0 until terms.length()).map { terms.optString(it).trim() }.filter { it.isNotEmpty() }.toSet(),
                 minimumViews = json.optLong("minimumViews").takeIf { it in views } ?: 0L,
                 minimumSeconds = json.optInt("minimum").takeIf { it in minimums } ?: 0,
+                accountBlockedMids = accountBlacks,
             )
-        }.getOrDefault(RecommendationRules())
+        }.getOrDefault(RecommendationRules(accountBlockedMids = accountBlacks))
     }
 
     private fun save(context: Context, rules: RecommendationRules, onChanged: () -> Unit) {

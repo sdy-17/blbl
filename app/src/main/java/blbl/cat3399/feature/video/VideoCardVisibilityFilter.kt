@@ -19,10 +19,12 @@ internal data class RecommendationRules(
     val keywords: Set<String> = emptySet(),
     val minimumSeconds: Int = 0,
     val minimumViews: Long = 0,
+    val accountBlockedMids: Set<Long> = emptySet(),
 ) {
     fun accepts(card: VideoCard): Boolean =
         card.stableKey() !in videos &&
             creatorKey(card) !in creators &&
+            (card.ownerMid == null || card.ownerMid !in accountBlockedMids) &&
             (card.durationSec <= 0 || card.durationSec >= minimumSeconds) &&
             (card.view == null || card.view < 0 || card.view >= minimumViews) &&
             keywords.none { card.title.contains(it, ignoreCase = true) }

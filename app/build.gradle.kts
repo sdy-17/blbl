@@ -52,8 +52,8 @@ android {
         applicationId = "io.github.sdy17.bilideck"
         minSdk = 21
         targetSdk = 36
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1_000_400
-        versionName = project.findProperty("versionName") as String? ?: "1.0.4"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1_000_500
+        versionName = project.findProperty("versionName") as String? ?: "1.0.5"
         buildConfigField("String", "APP_UPDATE_KEY", "\"\"")
 
         vectorDrawables {

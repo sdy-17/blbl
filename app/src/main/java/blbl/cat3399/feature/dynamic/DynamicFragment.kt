@@ -291,20 +291,55 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         selectedFollowing = following.takeUnless { it.isAll }
         renderFollowings()
         resetAndLoadFeed(sourceChanged = changed)
-        maybeConsumeRecentUpdate(following)
     }
 
     private fun onFollowingHeld(following: FollowingAdapter.FollowingUi) {
         if (!isCurrent() || !isResumed) return
-        val target = if (following.isAll) {
-            Intent(requireContext(), FollowingListActivity::class.java)
-        } else {
+        if (following.isAll) {
+            val unreadMids =
+                if (currentRecentUpdatePriorityEnabled) {
+                    recentUpdatePriorityMids.filter { it > 0L && it !in consumedRecentUpdateMids }
+                } else {
+                    emptyList()
+                }
+            if (unreadMids.isNotEmpty()) {
+                blbl.cat3399.core.ui.popup.AppPopup.singleChoice(
+                    context = requireContext(),
+                    title = "关注动态",
+                    items = listOf("全部标为已看（${unreadMids.size} 位）", "打开全部关注列表"),
+                    checkedIndex = 0,
+                ) { which, _ ->
+                    if (which == 0) {
+                        markAllRecentUpdatesRead(unreadMids)
+                    } else {
+                        startActivity(Intent(requireContext(), FollowingListActivity::class.java))
+                    }
+                }
+                return
+            }
+            startActivity(Intent(requireContext(), FollowingListActivity::class.java))
+            return
+        }
+        val target =
             Intent(requireContext(), UpDetailActivity::class.java)
                 .putExtra(UpDetailActivity.EXTRA_MID, following.mid)
                 .putExtra(UpDetailActivity.EXTRA_NAME, following.name)
                 .putExtra(UpDetailActivity.EXTRA_AVATAR, following.avatarUrl)
-        }
         startActivity(target)
+    }
+
+    private fun markAllRecentUpdatesRead(mids: List<Long>) {
+        if (mids.isEmpty()) return
+        val token = followRequestToken
+        consumedRecentUpdateMids.addAll(mids)
+        renderFollowings()
+        AppToast.show(requireContext(), "已将 ${mids.size} 位 UP 主标为已看")
+        viewLifecycleOwner.lifecycleScope.launch {
+            for (mid in mids) {
+                if (!isCurrent() || token != followRequestToken) return@launch
+                runCatching { BiliApi.consumeDynamicRecentUpdate(hostMid = mid) }
+            }
+        }
     }
 
     private fun renderFollowings() {
@@ -341,22 +376,25 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         val baseFollowings = creators.visible
         if (!currentRecentUpdatePriorityEnabled) return baseFollowings
         if (baseFollowings.isEmpty()) return baseFollowings
+        val recentRank = HashMap<Long, Int>(recentUpdatePriorityMids.size * 2)
+        recentUpdatePriorityMids.forEachIndexed { idx, mid -> recentRank[mid] = idx }
         val updated = ArrayList<Following>(baseFollowings.size)
         val normal = ArrayList<Following>(baseFollowings.size)
         for (following in baseFollowings) {
-            if (recentUpdatePriorityMids.contains(following.mid)) {
+            if (following.mid in recentRank) {
                 updated += following
             } else {
                 normal += following
             }
         }
+        updated.sortBy { recentRank[it.mid] ?: Int.MAX_VALUE }
         return updated + normal
     }
 
-    private fun maybeConsumeRecentUpdate(following: FollowingAdapter.FollowingUi) {
+    private fun maybeConsumeRecentUpdateForMid(mid: Long) {
         if (!currentRecentUpdatePriorityEnabled) return
-        if (following.isAll || !following.showRecentUpdateDot) return
-        val mid = following.mid.takeIf { it > 0L } ?: return
+        if (mid <= 0L || mid == FollowingAdapter.MID_ALL) return
+        if (mid !in recentUpdatePriorityMids || mid in consumedRecentUpdateMids) return
         if (!consumingRecentUpdateMids.add(mid)) return
         val token = followRequestToken
         viewLifecycleOwner.lifecycleScope.launch {
@@ -604,6 +642,9 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                     fresh.forEach { loadedStableKeys.add(it.stableKey()) }
                     val visible = videos.append(fresh)
                     if (refresh) videoAdapter.submitIfChanged(videos.visible) else videoAdapter.append(visible)
+                    if (refresh && selectedMid != FollowingAdapter.MID_ALL) {
+                        maybeConsumeRecentUpdateForMid(selectedMid)
+                    }
                     if (visible.isEmpty()) dynamicGridController?.restoreFocusAfterLoadFailure()
                     break
                 }

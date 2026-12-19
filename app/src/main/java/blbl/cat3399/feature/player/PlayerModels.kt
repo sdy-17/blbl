@@ -168,6 +168,8 @@ internal data class PlayerSessionSettings(
     val subtitleTextSizeSp: Float,
     val subtitleBottomPaddingFraction: Float,
     val subtitleBackgroundOpacity: Float,
+    val subtitleTextColor: String = AppPrefs.SUBTITLE_TEXT_COLOR_WHITE,
+    val subtitleEdgeType: String = AppPrefs.SUBTITLE_EDGE_OUTLINE,
     val audioBalanceLevel: AudioBalanceLevel,
     val persistentBottomProgressEnabled: Boolean,
     val danmaku: DanmakuSessionSettings,
@@ -192,6 +194,8 @@ internal fun PlayerSessionSettings.toEngineSwitchJsonString(): String {
             put("subtitleTextSizeSp", subtitleTextSizeSp.toDouble())
             put("subtitleBottomPaddingFraction", subtitleBottomPaddingFraction.toDouble())
             put("subtitleBackgroundOpacity", subtitleBackgroundOpacity.toDouble())
+            put("subtitleTextColor", subtitleTextColor)
+            put("subtitleEdgeType", subtitleEdgeType)
             put("audioBalanceLevel", audioBalanceLevel.prefValue)
             put("persistentBottomProgressEnabled", persistentBottomProgressEnabled)
             put("danmakuEnabled", danmaku.enabled)
@@ -256,6 +260,8 @@ internal fun PlayerSessionSettings.restoreFromEngineSwitchJsonString(raw: String
     val subBackgroundOpacity =
         optFloat("subtitleBackgroundOpacity", subtitleBackgroundOpacity)
             .coerceIn(0f, 1.0f)
+    val subTextColor = AppPrefs.normalizeSubtitleTextColor(obj.optString("subtitleTextColor", subtitleTextColor))
+    val subEdgeType = AppPrefs.normalizeSubtitleEdgeType(obj.optString("subtitleEdgeType", subtitleEdgeType))
     val audioBalanceLevel = AudioBalanceLevel.fromPrefValue(obj.optString("audioBalanceLevel", audioBalanceLevel.prefValue))
     val persistentBottomProgressEnabled =
         obj.optBoolean("persistentBottomProgressEnabled", persistentBottomProgressEnabled)
@@ -285,6 +291,8 @@ internal fun PlayerSessionSettings.restoreFromEngineSwitchJsonString(raw: String
         subtitleTextSizeSp = subTextSize,
         subtitleBottomPaddingFraction = subBottomPaddingFraction,
         subtitleBackgroundOpacity = subBackgroundOpacity,
+        subtitleTextColor = subTextColor,
+        subtitleEdgeType = subEdgeType,
         audioBalanceLevel = audioBalanceLevel,
         persistentBottomProgressEnabled = persistentBottomProgressEnabled,
         danmaku =
