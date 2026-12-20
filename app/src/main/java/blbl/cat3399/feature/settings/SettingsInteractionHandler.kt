@@ -1032,7 +1032,7 @@ class SettingsInteractionHandler(
             SettingId.DanmakuArea -> {
                 val options = PlaybackSettingChoices.danmakuAreas
                 showChoiceDialog(
-                    title = "弹幕占屏比",
+                    title = "弹幕范围",
                     items = options.map { it.second },
                     current = SettingsText.areaText(prefs.danmakuArea),
                 ) { selected ->
@@ -1472,11 +1472,6 @@ class SettingsInteractionHandler(
 
             SettingId.PlayerPersistentClockEnabled -> {
                 prefs.playerPersistentClockEnabled = !prefs.playerPersistentClockEnabled
-                renderer.refreshSection(entry.id)
-            }
-
-            SettingId.PlayerPersistentOnlineCountEnabled -> {
-                prefs.playerPersistentOnlineCountEnabled = !prefs.playerPersistentOnlineCountEnabled
                 renderer.refreshSection(entry.id)
             }
 

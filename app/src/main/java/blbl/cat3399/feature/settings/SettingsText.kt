@@ -84,7 +84,8 @@ object SettingsText {
         return "${(value.coerceIn(0f, 1f) * 100f).roundToInt()}%"
     }
 
-    fun areaText(area: Float): String = "${(AppPrefs.normalizeDanmakuArea(area) * 100f).roundToInt()}%"
+    fun areaText(area: Float): String =
+        if (area == AppPrefs.DANMAKU_AREA_TWO_ROWS) "两行" else "${(AppPrefs.normalizeDanmakuArea(area) * 100f).roundToInt()}%"
 
     fun danmakuLaneDensityText(prefValue: String): String =
         when (prefValue.trim()) {

@@ -60,9 +60,11 @@ data class DanmakuConfig(
     val subtitleTextSizeSp: Float = 0f,
     val subtitleBottomPaddingFraction: Float = 0f,
 ) {
+    internal val twoRows: Boolean get() = area == AppPrefs.DANMAKU_AREA_TWO_ROWS
+
     internal fun usableHeight(height: Int, top: Int, bottom: Int, metrics: DisplayMetrics): Int =
         danmakuUsableHeight(
-            height, top, bottom, area, localRules.subtitleProtection,
+            height, top, bottom, if (twoRows) 1f else area, localRules.subtitleProtection,
             if (subtitleTextSizeSp > 0f) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, subtitleTextSizeSp, metrics) else 0f,
             subtitleBottomPaddingFraction,
         )

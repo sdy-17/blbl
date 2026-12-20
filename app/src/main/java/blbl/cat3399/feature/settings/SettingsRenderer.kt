@@ -492,12 +492,6 @@ class SettingsRenderer(
                         null,
                     ),
                     SettingEntry(
-                        SettingId.PlayerPersistentOnlineCountEnabled,
-                        "常驻观看人数",
-                        prefs.playerPersistentOnlineCountEnabled,
-                        "点播和直播隐藏控制栏时在右上角常驻显示当前观看人数",
-                    ),
-                    SettingEntry(
                         SettingId.PlayerVideoResizeMode,
                         "默认画面比例",
                         blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode).label,
@@ -555,7 +549,7 @@ class SettingsRenderer(
                     SettingEntry(SettingId.DanmakuTextSizeSp, "弹幕字体大小", prefs.danmakuTextSizeSp.toInt().toString(), null),
                     SettingEntry(SettingId.DanmakuFontWeight, "字体粗细", SettingsText.danmakuFontWeightText(prefs.danmakuFontWeight), null),
                     SettingEntry(SettingId.DanmakuStrokeWidthPx, "弹幕文字描边粗细", prefs.danmakuStrokeWidthPx.toString(), null),
-                    SettingEntry(SettingId.DanmakuArea, "弹幕占屏比", SettingsText.areaText(prefs.danmakuArea), null),
+                    SettingEntry(SettingId.DanmakuArea, "弹幕范围", SettingsText.areaText(prefs.danmakuArea), null),
                     SettingEntry(SettingId.DanmakuLaneDensity, "轨道密度", SettingsText.danmakuLaneDensityText(prefs.danmakuLaneDensity), null),
                     SettingEntry(SettingId.DanmakuSpeed, "弹幕速度", prefs.danmakuSpeed.toString(), null),
                     SettingEntry(SettingId.DanmakuFollowBiliShield, "跟随B站弹幕屏蔽", prefs.danmakuFollowBiliShield, null),

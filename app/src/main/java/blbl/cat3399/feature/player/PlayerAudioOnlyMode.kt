@@ -95,7 +95,6 @@ internal class PlayerAudioOnlyController(
         } else {
             hideBlankOverlay()
         }
-        host.updatePersistentOnlineCountUi()
         refreshSettingsItem()
         if (!audioOnly) {
             AppToast.show(host, "已恢复视频画面")
@@ -193,7 +192,6 @@ internal class PlayerAudioOnlyController(
         driftJob?.cancel()
         driftJob = null
         overlayView?.visibility = View.GONE
-        host.updatePersistentOnlineCountUi()
     }
 
     private fun startBurnInDrift() {

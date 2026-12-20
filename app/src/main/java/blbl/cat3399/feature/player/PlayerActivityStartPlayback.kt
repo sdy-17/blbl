@@ -407,11 +407,9 @@ internal fun PlayerActivity.startPlayback(
     currentCid = -1L
     currentVideoIsPortrait = null
     currentVideoHintDimension = null
-    currentOnlineCountText = null
     onlineCountRefreshJob?.cancel()
     onlineCountRefreshJob = null
     updatePortraitTagUi()
-    updatePersistentOnlineCountUi()
     if (isPgcLikePlayback()) {
         session = session.copy(preferredQn = BiliClient.prefs.playerPreferredQnPgc, targetQn = 0)
     }

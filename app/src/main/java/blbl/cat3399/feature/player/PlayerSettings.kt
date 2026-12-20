@@ -87,7 +87,6 @@ internal object PlayerSettingKeys {
     const val DEBUG_INFO = "debug_info"
     const val PERSISTENT_BOTTOM_PROGRESS = "persistent_bottom_progress"
     const val PERSISTENT_CLOCK = "persistent_clock"
-    const val PERSISTENT_ONLINE_COUNT = "persistent_online_count"
 }
 
 internal enum class PlayerSettingsMenu {
@@ -511,13 +510,6 @@ internal fun PlayerActivity.handleSettingsItemClick(item: PlayerSettingsAdapter.
             refreshSettingsPanel()
         }
 
-        PlayerSettingKeys.PERSISTENT_ONLINE_COUNT -> {
-            val appPrefs = BiliClient.prefs
-            appPrefs.playerPersistentOnlineCountEnabled = !appPrefs.playerPersistentOnlineCountEnabled
-            updatePersistentOnlineCountUi()
-            refreshSettingsPanel()
-        }
-
         PlayerSettingKeys.VIDEO_RESIZE_MODE -> showVideoResizeModeDialog()
 
         else -> AppToast.show(this, "暂未实现：${item.title}")
@@ -638,11 +630,6 @@ private fun PlayerActivity.buildRootSettingsItems(
             "常驻时间显示",
             BiliClient.prefs.playerPersistentClockEnabled.switchText(),
         ),
-        settingItem(
-            PlayerSettingKeys.PERSISTENT_ONLINE_COUNT,
-            "常驻观看人数",
-            BiliClient.prefs.playerPersistentOnlineCountEnabled.switchText(),
-        ),
         settingItem(PlayerSettingKeys.PLAYER_ENGINE, "播放器内核", playerEngineSubtitle()),
         settingItem(PlayerSettingKeys.DEBUG_INFO, "调试信息", session.debugEnabled.switchText()),
     )
@@ -695,7 +682,7 @@ private fun PlayerActivity.buildDanmakuSettingsItems(): List<PlayerSettingsAdapt
         settingItem(PlayerSettingKeys.DANMAKU_SPEED, "弹幕速度", session.danmaku.speedLevel.toString()),
         settingItem(PlayerSettingKeys.DANMAKU_OPACITY, "弹幕不透明度", opacityText(session.danmaku.opacity)),
         settingItem(PlayerSettingKeys.DANMAKU_TEXT_SIZE, "弹幕字体大小", session.danmaku.textSizeSp.toInt().toString()),
-        settingItem(PlayerSettingKeys.DANMAKU_AREA, "弹幕占屏比", areaText(session.danmaku.area)),
+        settingItem(PlayerSettingKeys.DANMAKU_AREA, "弹幕范围", areaText(session.danmaku.area)),
         settingItem(PlayerSettingKeys.DANMAKU_STROKE_WIDTH, "弹幕文字描边粗细", session.danmaku.strokeWidthPx.toString()),
         settingItem(PlayerSettingKeys.DANMAKU_FONT_WEIGHT, "字体粗细", danmakuFontWeightText(session.danmaku.fontWeight)),
         settingItem(PlayerSettingKeys.DANMAKU_LANE_DENSITY, "轨道密度", danmakuLaneDensityText(session.danmaku.laneDensity)),
@@ -1480,7 +1467,7 @@ internal fun PlayerActivity.showDanmakuAreaDialog() {
         options.indices.minByOrNull { kotlin.math.abs(options[it].first - session.danmaku.area) }
             ?: options.lastIndex
     showSettingsChoiceDialog(
-        title = "弹幕占屏比",
+        title = "弹幕范围",
         options = options,
         checkedIndex = current,
         label = { it.second },

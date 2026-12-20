@@ -228,7 +228,6 @@ class PlayerActivity : BaseActivity() {
     internal var currentCid: Long = -1L
     internal var currentVideoIsPortrait: Boolean? = null
     internal var currentVideoHintDimension: blbl.cat3399.core.api.video.VideoDimension? = null
-    internal var currentOnlineCountText: String? = null
     internal var onlineCountRefreshJob: Job? = null
     internal var seamlessQualitySwitchDisabledForPlayback: Boolean = false
     internal var pendingResolutionSuccessHintQn: Int? = null
@@ -1245,9 +1244,7 @@ class PlayerActivity : BaseActivity() {
             return
         }
         if (token == autoResumeToken && bvid == currentBvid && cid == currentCid) {
-            currentOnlineCountText = countText
             binding.tvOnline.text = getString(R.string.player_online_count, countText)
-            updatePersistentOnlineCountUi()
         }
     }
 
@@ -1268,32 +1265,6 @@ class PlayerActivity : BaseActivity() {
     internal fun updatePortraitTagUi() {
         if (!::binding.isInitialized) return
         binding.tvPortraitTag.visibility = if (currentVideoIsPortrait == true) View.VISIBLE else View.GONE
-    }
-
-    internal fun updatePersistentOnlineCountUi() {
-        if (!::binding.isInitialized) return
-        val countText = currentOnlineCountText?.trim()?.takeIf { it.isNotBlank() && it != "-" }
-        val show =
-            BiliClient.prefs.playerPersistentOnlineCountEnabled &&
-                countText != null &&
-                !isTopBarContentVisible() &&
-                !isOverlayPanelVisible() &&
-                !audioOnlyController.screenBlanked
-        binding.tvPersistentOnline.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show) return
-        binding.tvPersistentOnline.text = getString(R.string.player_online_count, countText)
-        val lp = binding.tvPersistentOnline.layoutParams as? android.view.ViewGroup.MarginLayoutParams ?: return
-        val density = resources.displayMetrics.density
-        val desiredTop =
-            if (BiliClient.prefs.playerPersistentClockEnabled) {
-                (58f * density).roundToInt()
-            } else {
-                (16f * density).roundToInt()
-            }
-        if (lp.topMargin != desiredTop) {
-            lp.topMargin = desiredTop
-            binding.tvPersistentOnline.layoutParams = lp
-        }
     }
 
     internal fun applyVideoDisplayLayout() {

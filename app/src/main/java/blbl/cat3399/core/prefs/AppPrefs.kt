@@ -787,10 +787,6 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PLAYER_PERSISTENT_CLOCK, false)
         set(value) = prefs.edit().putBoolean(KEY_PLAYER_PERSISTENT_CLOCK, value).apply()
 
-    var playerPersistentOnlineCountEnabled: Boolean
-        get() = prefs.getBoolean(KEY_PLAYER_PERSISTENT_ONLINE_COUNT, true)
-        set(value) = prefs.edit().putBoolean(KEY_PLAYER_PERSISTENT_ONLINE_COUNT, value).apply()
-
     var playerVideoResizeMode: String
         get() {
             val raw = prefs.getString(KEY_PLAYER_VIDEO_RESIZE_MODE, PLAYER_VIDEO_RESIZE_MODE_FIT)
@@ -1239,7 +1235,6 @@ class AppPrefs(context: Context) {
         private const val KEY_PLAYER_TOGGLE_PLAY_STATE_SHOW_OSD = "player_toggle_play_state_show_osd"
         private const val KEY_PLAYER_PERSISTENT_BOTTOM_PROGRESS = "player_persistent_bottom_progress"
         private const val KEY_PLAYER_PERSISTENT_CLOCK = "player_persistent_clock"
-        private const val KEY_PLAYER_PERSISTENT_ONLINE_COUNT = "player_persistent_online_count"
         private const val KEY_PLAYER_VIDEO_RESIZE_MODE = "player_video_resize_mode"
         const val PLAYER_VIDEO_RESIZE_MODE_FIT = "fit"
         const val PLAYER_VIDEO_RESIZE_MODE_ZOOM = "zoom"
@@ -1297,7 +1292,9 @@ class AppPrefs(context: Context) {
         const val DANMAKU_AREA_DEFAULT = DANMAKU_AREA_MAX
         const val DANMAKU_AREA_COMPAT_EPSILON = 0.0001f
 
-        val DANMAKU_AREA_OPTIONS: List<Float> = (1..10).map { it / 10f }
+        // Negative values distinguish fixed rows from persisted screen fractions.
+        const val DANMAKU_AREA_TWO_ROWS = -2f
+        val DANMAKU_AREA_OPTIONS = listOf(DANMAKU_AREA_TWO_ROWS, 0.10f, 0.15f) + (2..10).map { it / 10f }
 
         private val LEGACY_DANMAKU_AREA_OPTIONS: List<Float> =
             listOf(
@@ -1315,6 +1312,7 @@ class AppPrefs(context: Context) {
             )
 
         fun normalizeDanmakuArea(value: Float): Float {
+            if (value in DANMAKU_AREA_OPTIONS) return value
             val v = value.takeIf { it.isFinite() } ?: DANMAKU_AREA_DEFAULT
             val clamped = v.coerceIn(DANMAKU_AREA_MIN, DANMAKU_AREA_MAX)
             val scaled = (clamped * 100f).roundToInt()

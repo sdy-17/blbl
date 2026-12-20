@@ -4,7 +4,6 @@ import blbl.cat3399.core.prefs.AppPrefs
 import blbl.cat3399.feature.player.danmaku.DanmakuFontWeight
 import blbl.cat3399.feature.player.danmaku.DanmakuLaneDensity
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 internal object PlaybackSettingChoices {
     val resolutionQns: List<Int> = listOf(16, 32, 64, 74, 80, 100, 112, 116, 120, 125, 126, 127, 129)
@@ -23,7 +22,7 @@ internal object PlaybackSettingChoices {
 
     val danmakuOpacities: List<Float> = (20 downTo 1).map { it / 20f }
     val danmakuTextSizes: List<Int> = subtitleTextSizes
-    val danmakuAreas: List<Pair<Float, String>> = AppPrefs.DANMAKU_AREA_OPTIONS.map { it to "${(it * 100f).roundToInt()}%" }
+    val danmakuAreas: List<Pair<Float, String>> = AppPrefs.DANMAKU_AREA_OPTIONS.map { it to areaText(it) }
     val danmakuStrokeWidths: List<Int> = listOf(0, 2, 4, 6)
     val danmakuFontWeights: List<DanmakuFontWeight> = listOf(DanmakuFontWeight.Normal, DanmakuFontWeight.Bold)
     val danmakuLaneDensities: List<DanmakuLaneDensity> =

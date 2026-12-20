@@ -104,7 +104,6 @@ private object LivePlayerSettingKeys {
     const val RECONNECT = "reconnect"
     const val HIGH_BITRATE = "high_bitrate"
     const val VIDEO_RESIZE_MODE = "video_resize_mode"
-    const val PERSISTENT_ONLINE_COUNT = "persistent_online_count"
     const val AUDIO_BALANCE = "audio_balance"
     const val PLAYER_ENGINE = "player_engine"
     const val DEBUG_INFO = "debug_info"
@@ -1314,12 +1313,6 @@ class LivePlayerActivity : BaseActivity() {
                     LivePlayerSettingKeys.RECONNECT -> reconnect()
                     LivePlayerSettingKeys.HIGH_BITRATE -> toggleLiveHighBitrate()
                     LivePlayerSettingKeys.VIDEO_RESIZE_MODE -> showLiveVideoResizeModeDialog()
-                    LivePlayerSettingKeys.PERSISTENT_ONLINE_COUNT -> {
-                        val p = BiliClient.prefs
-                        p.playerPersistentOnlineCountEnabled = !p.playerPersistentOnlineCountEnabled
-                        updateLivePersistentOnlineCountUi()
-                        refreshSettings()
-                    }
                     LivePlayerSettingKeys.AUDIO_BALANCE -> showAudioBalanceDialog()
                     LivePlayerSettingKeys.PLAYER_ENGINE -> showPlayerEngineDialog()
                     LivePlayerSettingKeys.DEBUG_INFO -> {
@@ -1567,11 +1560,6 @@ class LivePlayerActivity : BaseActivity() {
                     title = "画面比例",
                     subtitle = blbl.cat3399.feature.player.PlayerVideoResizeMode.fromPrefValue(prefs.playerVideoResizeMode).label,
                 ),
-                PlayerSettingsAdapter.SettingItem(
-                    key = LivePlayerSettingKeys.PERSISTENT_ONLINE_COUNT,
-                    title = "常驻观看人数",
-                    subtitle = if (prefs.playerPersistentOnlineCountEnabled) "开" else "关",
-                ),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.AUDIO_BALANCE, title = "音量均衡", subtitle = balanceLabel),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.PLAYER_ENGINE, title = "播放器内核", subtitle = engineLabel),
                 PlayerSettingsAdapter.SettingItem(key = LivePlayerSettingKeys.DEBUG_INFO, title = "调试信息", subtitle = if (session.debugEnabled) "开" else "关"),
@@ -1644,7 +1632,6 @@ class LivePlayerActivity : BaseActivity() {
         updateAudioOnlyHint()
         binding.topBar.visibility = if (show) View.VISIBLE else View.GONE
         binding.bottomBar.visibility = if (show) View.VISIBLE else View.GONE
-        updateLivePersistentOnlineCountUi()
         upQuickCard.updateUi()
         if (!show && hadControlsFocus) binding.root.requestFocus()
 
@@ -2679,20 +2666,6 @@ class LivePlayerActivity : BaseActivity() {
                 "-"
             }
         binding.tvOnline.text = getString(blbl.cat3399.R.string.player_online_count, countText)
-        updateLivePersistentOnlineCountUi()
-    }
-
-    private fun updateLivePersistentOnlineCountUi() {
-        if (!::binding.isInitialized) return
-        val showOverlay = controlsVisible || binding.settingsPanel.visibility == View.VISIBLE || PopupHost.peek(this)?.hasModalView() == true
-        val show =
-            BiliClient.prefs.playerPersistentOnlineCountEnabled &&
-                currentLiveOnlineCount > 0L &&
-                !showOverlay
-        binding.tvPersistentOnline.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show) return
-        val countText = blbl.cat3399.core.util.Format.count(currentLiveOnlineCount)
-        binding.tvPersistentOnline.text = getString(blbl.cat3399.R.string.player_online_count, countText)
     }
 
     private fun applyLiveVideoDisplayLayout() {

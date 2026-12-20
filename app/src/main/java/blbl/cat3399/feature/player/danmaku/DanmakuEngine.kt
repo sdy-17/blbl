@@ -255,8 +255,12 @@ internal class DanmakuEngine(
         val laneHeight = max(textBoxHeight, baseLaneHeight * cfg.laneDensity.laneHeightFactor)
         val usableHeight = cfg.usableHeight(height, topInset, bottomInset, displayMetrics)
         val avoidingSubtitles = cfg.subtitleTextSizeSp > 0f || cfg.localRules.subtitleProtection == DanmakuSubtitleProtection.ALWAYS
-        val laneCount = if (avoidingSubtitles && usableHeight < textBoxHeight) 0 else max(1, (usableHeight / laneHeight).toInt())
-        val maxYTop = (topInset + usableHeight - textBoxHeight).toFloat().coerceAtLeast(topInset.toFloat())
+        val laneCount = when {
+            cfg.twoRows -> twoRowLaneCount(usableHeight, textBoxHeight, laneHeight)
+            avoidingSubtitles && usableHeight < textBoxHeight -> 0
+            else -> max(1, (usableHeight / laneHeight).toInt())
+        }
+        val maxYTop = if (cfg.twoRows) topInset + laneHeight * (laneCount - 1).coerceAtLeast(0) else (topInset + usableHeight - textBoxHeight).toFloat().coerceAtLeast(topInset.toFloat())
 
         val geometryChanged =
             configuredLaneCount != laneCount ||
@@ -837,6 +841,7 @@ internal class DanmakuEngine(
                 fallbackDurationMs = rollingDurationMs,
             )
         for (lane in 0 until laneCount) {
+            if (config.twoRows && (laneLastTop[lane] != null || laneLastBottom[laneCount - 1 - lane] != null)) continue
             val prev = laneLastScroll[lane]
             if (prev != null && isExpired(prev, width = width, nowMs = nowMs)) {
                 laneLastScroll[lane] = null
@@ -893,6 +898,10 @@ internal class DanmakuEngine(
                 DanmakuKind.SCROLL -> return false
             }
         for (lane in 0 until laneCount) {
+            if (config.twoRows) {
+                val row = if (kind == DanmakuKind.BOTTOM) laneCount - 1 - lane else lane
+                if (laneLastScroll[row] != null || laneLastTop[row] != null || laneLastBottom[laneCount - 1 - row] != null) continue
+            }
             val prev = lanes[lane]
             if (prev != null && isExpired(prev, width = viewportWidth, nowMs = nowMs)) {
                 lanes[lane] = null
@@ -1246,3 +1255,10 @@ internal class DanmakuEngine(
         private const val MAX_CACHE_QUEUE_DEPTH = 48
     }
 }
+
+internal fun twoRowLaneCount(available: Int, textHeight: Float, laneHeight: Float): Int =
+    when {
+        available < textHeight -> 0
+        available < textHeight + laneHeight -> 1
+        else -> 2
+    }
